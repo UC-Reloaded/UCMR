@@ -15,6 +15,7 @@
 #include "pokes.h"
 #include "debug_menus.h"
 #include "sid_names.h"
+#include "u1_camera.h"
 #include "orb_hook.h"
 #include "cheat_hook.h"
 #include "actor_hook.h"
@@ -1511,6 +1512,8 @@ static int probe_main(int argc, char **argv) {
                                      "not the Uncharted 2 image the updater was written for, or UNCHARTED_U2_LEVEL_TABLE_UPDATE=0");
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */
     sid_names_install(image, size);   /* src/sid_names.cpp (C++): U1/U2/U3 names for ids from the game data files */
+    /* after the given overlays, so a camera file in one of those still wins */
+    if (app0) u1_camera::install(image, size, runtime_file_user_dir());
     runtime_gamesettings_set_image(image, size);
     if (gpu_enabled && game_hooks) {
         install_orb_multiplier(segments, ns, size);
