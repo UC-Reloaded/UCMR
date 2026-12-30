@@ -3,7 +3,8 @@
 #   tools/mirror.sh code       every branch and tag
 #   tools/mirror.sh releases   every published release with its files, the newest first
 # Needs GH_TOKEN (may write MIRROR's contents and workflows), SOURCE and MIRROR (owner/name each).
-# Only what differs is sent, so a run that was cut off is finished by the next one.
+# Only what is missing is sent, so a run that was cut off is finished by the next one. A file that a release of the copy
+# already has is never replaced (its v0.10 releases are its own builds of the same versions).
 
 set -euo pipefail
 
@@ -18,11 +19,11 @@ mirror_code() {
     git push "https://github.com/$MIRROR" 'refs/tags/*:refs/tags/*'
 }
 
-# One JSON object per line and published release: tag, name, text and files ({name: SHA-256})
+# One JSON object per line and published release: tag, name, text and the names of its files
 releases_of() {
     gh api --paginate "repos/$1/releases?per_page=100" --jq '.[] | {tag: .tag_name, draft, name,
         body: ((.body // "") | gsub("\r"; "") | sub("\\s+$"; "")),
-        files: ([.assets[] | select(.state == "uploaded") | {(.name): .digest}] | add // {})}'
+        files: [.assets[] | select(.state == "uploaded") | .name]}'
 }
 
 mirror_releases() {
@@ -36,7 +37,7 @@ mirror_releases() {
         there=$(jq -c --arg tag "$tag" 'select(.tag == $tag)' "$work/mirror" | head -n 1)
         # the same text and at least the same files: done
         if [[ -n $there ]] && jq -e -n --argjson a "$release" --argjson b "$there" \
-            '($b.draft | not) and $a.name == $b.name and $a.body == $b.body and ($b.files | contains($a.files))' > /dev/null
+            '($b.draft | not) and $a.name == $b.name and $a.body == $b.body and $a.files - $b.files == []' > /dev/null
         then continue; fi
 
         echo "$tag"
@@ -51,7 +52,7 @@ mirror_releases() {
             gh release download "$tag" --repo "$SOURCE" --pattern "$file" --dir "$work/files"
             gh release upload "$tag" "$work/files/$file" --repo "$MIRROR" --clobber
         done 4< <(jq -r -n --argjson a "$release" --argjson b "${there:-null}" \
-            '$a.files | to_entries[] | select(.value != $b.files[.key]) | .key')
+            '$a.files - ($b.files // []) | .[]')
         gh release edit "$tag" --repo "$MIRROR" --draft=false --latest="$([[ $tag == "$latest" ]] && echo true || echo false)" \
             --title "$(cat "$work/name")" --notes-file "$work/notes"
     done 3< "$work/source"
