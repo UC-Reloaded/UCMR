@@ -1,0 +1,47 @@
+# Copies every update of this repository to fidalgojoao/UCMR: branches, tags and the published releases with their files
+# (tools/mirror.sh). Nothing is built there: Actions are switched off in the copy, and changes are made only here.
+# Needs the secret MIRROR_TOKEN: a fine-grained token of the copy's owner for that repository alone, with "Contents" and
+# "Workflows" set to read and write.
+name: Mirror
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  # a release is published by the last build that adds its files
+  workflow_run:
+    workflows: [Build Windows, Build Linux, Build macOS]
+    types: [completed]
+  # what starts no run by itself: other branches, and merges made by the Helper workflow
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: ${{ matrix.part }}
+    if: github.repository == 'UC-Reloaded/UCMR' && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 350   # the first copy of all releases is over 100 GB
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [code, releases]
+    concurrency: mirror-${{ matrix.part }}   # one at a time each; the code never waits for the releases
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/mirror.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Copy the ${{ matrix.part }}
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          SOURCE: ${{ github.repository }}
+          MIRROR: fidalgojoao/UCMR
+        run: bash tools/mirror.sh ${{ matrix.part }}
