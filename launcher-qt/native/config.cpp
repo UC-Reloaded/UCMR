@@ -274,6 +274,9 @@ Value launcher_defaults() {
     d.set("game_dir", Value::text(""));
     d.set("tlou_dir", Value::text(""));          // The Last of Us Remastered: its own game folder
     d.set("tlou_update_dir", Value::text(""));   // and its update
+    Value dlc;
+    dlc.kind = Value::Array;
+    d.set("tlou_dlc", dlc);                      // its DLC folders
     d.set("language", Value::text("1"));
     d.set("unlock", Value::boolean(false));
     // every other launcher setting with the value it has while unset (2026-11-23: launcher.json records all of them),

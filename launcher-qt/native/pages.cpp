@@ -17,6 +17,7 @@
 // and "specs": this PC for the Setup tab's Auto setup (graphics card, memory, processor, screen).
 
 #include <array>
+#include <functional>
 #include <set>
 #include "native.h"
 #include "json.h"
@@ -1034,20 +1035,20 @@ void rail_page(std::vector<Value> &items, const std::string &p, const std::vecto
 // A setup's steps in that layout: every good step up to the first one that is not (the furthest reachable) keeps
 // its check and opens with a click, also after going back; later ones are dim. `extra` entries follow the steps (the
 // multiplayer account); while one of them is open (`other_title` not empty) no step is the current one.
-struct StepLine { std::string title, state, reason; };   // state: the step's check: ok | bad | none | now
+struct StepLine { std::string title, state, reason; bool optional = false; };   // state: the step's check: ok | bad | none | now
 void stepper(std::vector<Value> &items, const std::string &p, const std::vector<StepLine> &steps, int now,
              std::vector<Value> body, Value nav, double right = 3.4, std::vector<RailEntry> extra = {},
              const std::string &other_title = "") {
     const bool other = !other_title.empty();
     int reach = (int)steps.size() + 1;   // all good: none is the next one
     for (int i = 1; i <= (int)steps.size(); ++i)
-        if (steps[i - 1].state != "ok") { reach = i; break; }
+        if (steps[i - 1].state != "ok" && !steps[i - 1].optional) { reach = i; break; }
     std::vector<RailEntry> rail;
     for (int i = 1; i <= (int)steps.size(); ++i) {
         const StepLine &s = steps[i - 1];
         const bool cur = i == now && !other;
         // every good step shows its check (also the last one, and also while another step is open)
-        const bool done = !cur && s.state == "ok", open = !cur && i == reach;
+        const bool done = !cur && s.state == "ok", open = !cur && !done && (i == reach || (s.optional && i < reach));
         RailEntry e;
         e.id = (done || open ? "goto:" : "rail_mark:") + std::to_string(i);
         e.title = s.title;
@@ -1088,6 +1089,18 @@ const SetupButton SETUP_UPDATE[] = {{"choose_update_folder", "Choose update fold
 const SetupButton TLOU_GAME[] = {{"tlou_game_dir", "Change game folder"}, {"tlou_game_pkg", "Install from PKG"},
                                  {"tlou_check", "Check game files"}};
 const SetupButton TLOU_UPDATE[] = {{"tlou_update_dir", "Choose update folder"}, {"tlou_update_pkg", "Install from PKG"}};
+const SetupButton TLOU_DLC[] = {{"tlou_dlc_dir", "Add DLC folder"}, {"tlou_dlc_pkg", "Install from PKG"}, {"tlou_dlc_clear", "Clear"}};
+// the DLC files' description: SETUP's DLC step and step 3 of the Multiplayer tabs
+const char *const DLC_HINT = "Optional: the DLC map packs, looked for in your game folder first, then in a folder you "
+                             "choose (RPCS3's dev_hdd0/game, any region), or installed from a DLC package (.pkg) with "
+                             "its RAP licence.";
+bool config_bool(const State &state, const std::string &key, bool fallback);   // with the Audio page
+const Value &mp_of(const State &state, const char *game);   // with the Multiplayer pages
+// SETUP's DLC step of the Collection: the Multiplayer tabs' own actions (their DLC files step uses the same choice)
+const SetupButton U2_DLC[] = {{"u2mp_data_choose", "Choose folder"}, {"u2mp_dlc_choose", "Choose PKG"},
+                              {"u2mp_dlc_rap", "Choose RAP"}, {"u2mp_dlc_install", "Install"}};
+const SetupButton U3_DLC[] = {{"u3mp_rpcs3_choose", "Choose folder"}, {"u3mp_dlc_choose", "Choose PKG"},
+                              {"u3mp_dlc_rap", "Choose RAP"}, {"u3mp_dlc_install", "Install"}};
 template <size_t N> Value setup_buttons(const std::string &key, const SetupButton (&list)[N]) {
     Value line = array();
     for (auto &b : list)
@@ -1113,6 +1126,11 @@ std::vector<Value> update_rows(const State &state, const std::string &p) {
     return rows;
 }
 
+// the open step of a SETUP section: the saved one, never past the first of the two required steps that is not good
+int setup_step_now(const State &state, const char *counter, bool game_ok, bool quality_ok) {
+    return std::max(1, std::min((int)config_num(state, counter, 1), !game_ok ? 1 : !quality_ok ? 2 : 4));
+}
+
 Value page_setup(const State &state) {
     const std::string p = "native:setup:";
     const std::vector<Preset> list = presets();
@@ -1121,23 +1139,20 @@ Value page_setup(const State &state) {
     const Value *gpu = state.gpu.get("name"), *rec = state.gpu.get("recommended");
     const std::string gpu_name = gpu ? text_of(*gpu) : "", recommended = rec ? text_of(*rec) : "";
 
-    // The first thing a new player sees: the setup, one step at a time (the game dump, a quality level; update 1.02 is
-    // the Multiplayer tabs' first step, update_rows). The game step is checked (core.cpp setup_check): a green check
-    // when it is good, a red X with the reason and what to do when it is not, and Next opens only after a good step.
-    // Once set up, the same two steps stay here as a list to change the folder or the quality level.
+    // The first thing a new player sees: the setup, one step at a time: the game dump, a quality level, then the update
+    // and the DLCs, which are optional (the campaigns need neither). The game step is checked (core.cpp setup_check): a
+    // green check when it is good, a red X with the reason and what to do when it is not, and Next opens only after a
+    // good step. Once set up, the same steps stay here as a list. The Collection and The Last of Us have a section each.
     const Value *steps = state.tools.get("steps");
     const Value none = Value::object();
     const Value &game_check = steps && steps->get("game_check") ? *steps->get("game_check") : none;
     const bool game_done = str_or(game_check.get("state"), "") == "ok";
     const bool complete = steps && steps->get("complete") && steps->get("complete")->truthy();
-    const bool quality_done = !current.empty();
-    const int first_open = !game_done ? 1 : 2;
-    int now = (int)config_num(state, "setup_step", 1);
-    now = std::max(1, std::min(now, first_open));
+    const bool quality_done = is_tlou(state) || !current.empty();   // The Last of Us selected: Auto setup's step, no cards
 
     auto status_line = [&](const std::string &key, const Value &check) {
         std::vector<Value> out;
-        const std::string st = str_or(check.get("state"), "none"), reason = str_or(check.get("reason"), "");
+        const std::string st = check.get("absent") ? "none" : str_or(check.get("state"), "none"), reason = str_or(check.get("reason"), "");   // absent: optional files
         Value line = array();
         line.items.push_back(packed(status_mark(p + "mark:" + key, st, 0), "left"));
         Value why = label(p + "why:" + key, reason, st == "ok" ? OK_GREEN : st == "bad" ? BAD_RED : MUTED, CARD, 10);
@@ -1207,66 +1222,142 @@ Value page_setup(const State &state) {
         page.items.push_back(section(p + key, title, std::move(list_items)));
     };
 
-    // The Last of Us Remastered: a game of its own, with the same ways to install it
-    auto tlou_step = [&](std::vector<Value> &items) {
-        const Value *t = state.tools.get("tlou");
-        const Value &lines = t && t->kind == Value::Object ? *t : none;
-        auto line = [&](const std::string &key) {
-            const std::string s = str_or(lines.get(key), "");
-            if (!s.empty()) items.push_back(label(p + "line:tlou_" + key, s, DIM, CARD, 9));
+    auto step_text = [&](std::vector<Value> &items, const std::string &key, const std::string &text) {
+        items.push_back(label(p + key, text, MUTED, CARD, 9));
+    };
+    auto update_step = [&](std::vector<Value> &items) {
+        for (auto &r : update_rows(state, p)) items.push_back(std::move(r));
+        const Value &check = steps && steps->get("update_check") ? *steps->get("update_check") : none;
+        for (auto &v : status_line("update", check)) items.push_back(std::move(v));
+    };
+    auto any_dlc = [&] {
+        for (auto &[key, check] : {std::pair<const char *, const char *>{"u2", "rdata"}, {"u3", "rpcs3"}}) {
+            const Value *checks = mp_of(state, key).get("checks"), *c = checks ? checks->get(check) : nullptr;
+            if (c && !c->get("absent")) return true;
+        }
+        return false;
+    };
+    auto dlc_step = [&](std::vector<Value> &items) {   // the choices of the Multiplayer tabs' DLC files steps
+        step_text(items, "dlc_text", std::string(DLC_HINT) + " They belong to the multiplayer: press Import on the "
+                                     "game's Multiplayer tab after adding one.");
+        auto game = [&](const char *key, const char *title, const char *check, Value buttons) {
+            items.push_back(bold_label(p + "dlc_title:" + key, title, TEXT));
+            items.push_back(std::move(buttons));
+            const Value *checks = mp_of(state, key).get("checks");
+            for (auto &v : status_line(std::string("dlc_") + key, checks && checks->get(check) ? *checks->get(check) : none))
+                items.push_back(std::move(v));
         };
+        game("u2", "Uncharted 2: Among Thieves", "rdata", setup_buttons("dlc_u2", U2_DLC));
+        items.push_back(separator());
+        game("u3", "Uncharted 3: Drake's Deception", "rpcs3", setup_buttons("dlc_u3", U3_DLC));
+    };
+
+    // The Last of Us Remastered: a game of its own, with the same steps and the same ways to install it
+    const Value *tlou_state = state.tools.get("tlou");
+    const Value &lines = tlou_state && tlou_state->kind == Value::Object ? *tlou_state : none;
+    auto check_of = [&](const char *key) -> const Value & { return lines.get(key) ? *lines.get(key) : none; };
+    auto tlou_line = [&](std::vector<Value> &items, const std::string &key) {
+        const std::string s = str_or(lines.get(key), "");
+        if (!s.empty()) items.push_back(label(p + "line:tlou_" + key, s, DIM, CARD, 9));
+    };
+    auto tlou_game_step = [&](std::vector<Value> &items) {
         items.push_back(row(p + "row:tlou_game", "Your game folder",
                             "Choose your own dump of The Last of Us Remastered from your PS4 or PS5: the folder that holds "
                             "eboot.bin and sce_sys. The launcher checks every game file. Is your dump a package (.pkg)? "
                             "Install from PKG unpacks it into a folder and uses that.",
                             setup_buttons("tlou_game", TLOU_GAME)));
-        line("game_dir");
-        for (auto &v : status_line("tlou_game", lines.get("game_check") ? *lines.get("game_check") : none)) items.push_back(std::move(v));
-        items.push_back(separator());
-        items.push_back(row(p + "row:tlou_update", "Your update 1.11 folder (optional)",
-                            "Choose your own extracted update 1.11 folder, only if your game folder does not hold it already. "
-                            "If your update dump is a package (.pkg), Install from PKG unpacks it.",
+        tlou_line(items, "game_dir");
+        for (auto &v : status_line("tlou_game", check_of("game_check"))) items.push_back(std::move(v));
+    };
+    auto tlou_quality_step = [&](std::vector<Value> &items) {   // its picture is always the PS4's 1080p
+        step_text(items, "tlou_quality_text", "The game draws the PS4's own 1080p picture, so its quality level is the frame rate.");
+        Value line = array();
+        const std::string fps = str_or(lines.get("fps"), "60");
+        for (auto &[value, title, text] : {std::array<const char *, 3>{"60", "60 FPS", "Smooth, for most PCs"},
+                                           std::array<const char *, 3>{"30", "30 FPS", "Steady on a slower PC"}}) {
+            const bool selected = fps == value;
+            Value texts = array();
+            texts.items.push_back(card_text(title, selected ? GOLD : TEXT, 12, true, true));
+            texts.items.push_back(card_text(text, MUTED, 9, false, false));
+            Value card = Value::object();
+            card.set("t", Value::text("card"));
+            card.set("id", Value::text(p + "tlou_fps:" + value));
+            card.set("texts", std::move(texts));
+            card.set("click", Value::boolean(true));
+            card.set("dclick", Value::boolean(false));
+            card.set("selected", Value::boolean(selected));
+            line.items.push_back(std::move(card));
+        }
+        items.push_back(box(p + "tlou_presets", "h", std::move(line)));
+    };
+    auto tlou_update_step = [&](std::vector<Value> &items) {
+        items.push_back(row(p + "row:tlou_update", "Your update 1.11 folder",
+                            "Optional: choose your own extracted update 1.11 folder, only if your game folder does not hold it "
+                            "already. If your update dump is a package (.pkg), Install from PKG unpacks it.",
                             setup_buttons("tlou_update", TLOU_UPDATE)));
-        line("update");
-        const Value &update = lines.get("update_check") ? *lines.get("update_check") : none;
-        if (!str_or(update.get("reason"), "").empty())
-            for (auto &v : status_line("tlou_update", update)) items.push_back(std::move(v));
+        tlou_line(items, "update");
+        for (auto &v : status_line("tlou_update", check_of("update_check"))) items.push_back(std::move(v));
     };
-    const char *const TLOU_TITLE = "The Last of Us Remastered";
-    if (is_tlou(state)) {   // the quality levels are the Collection's: only its game step here
-        std::vector<Value> own, collection;
-        tlou_step(own);
-        add_section("tlou", TLOU_TITLE, own);
-        game_step(collection);
-        collection.push_back(label(p + "tlou_note", "Pick an Uncharted game at the top to choose its quality level.", MUTED, CARD, 9));
-        add_section("wizard", "Uncharted: The Nathan Drake Collection", collection);
-        return page;
-    }
+    auto tlou_dlc_step = [&](std::vector<Value> &items) {
+        items.push_back(row(p + "row:tlou_dlc", "Your DLCs",
+                            "Optional: add the folder of each DLC you dumped from your own PS4 or PS5 (it holds sce_sys), or a "
+                            "folder with several of them. If a DLC dump is a package (.pkg), Install from PKG unpacks it. Left "
+                            "Behind is part of the game and needs nothing here.",
+                            setup_buttons("tlou_dlc", TLOU_DLC)));
+        tlou_line(items, "dlc");
+        for (auto &v : status_line("tlou_dlc", check_of("dlc_check"))) items.push_back(std::move(v));
+    };
 
-    // the steps top to bottom: done ones with their check (a click goes back), this one open, the rest dimmed
-    std::vector<Value> body;
-    if (now == 1) game_step(body);
-    else quality_step(body);
-    const std::vector<StepLine> lines = {
-        {"Game dump", str_or(game_check.get("state"), "none"), str_or(game_check.get("reason"), "")},
-        {"Quality level", quality_done && game_done ? "ok" : "none", ""},   // done once the step before it is
+    // one section: the steps top to bottom, done ones with their check (a click goes back), one open, the rest dimmed.
+    // Back / Next, and Finish on the last step while the game is not set up; Next stays off until the step is good.
+    struct SetupStep { const char *title; std::string state, reason; bool optional; std::function<void(std::vector<Value> &)> rows; };
+    auto wizard = [&](const std::string &key, const char *title, const std::string &ids, const char *counter,
+                      const std::vector<SetupStep> &all, const std::string &recheck, bool finish) {
+        const int count = (int)all.size();
+        const int now = setup_step_now(state, counter, all[0].state == "ok", all[1].state == "ok");
+        std::vector<Value> body;
+        all[now - 1].rows(body);
+        std::vector<StepLine> rail;
+        for (auto &s : all) rail.push_back({s.title, s.state, s.reason, s.optional});
+        Value nav = array();
+        if (now > 1) nav.items.push_back(packed(button(ids + "back", "Back", "secondary"), "left"));
+        if (!recheck.empty() && now != 2)
+            nav.items.push_back(packed(button(ids + (now == 1 ? "recheck" : "look"), "Check again", "secondary"), "left"));
+        if (now < count || finish) {
+            Value next = button(ids + (now < count ? "next" : "finish"), now < count ? "Next" : "Finish setup", "primary");
+            if (!all[now - 1].optional && all[now - 1].state != "ok") next.set("disabled", Value::boolean(true));
+            nav.items.push_back(packed(std::move(next), "right"));
+        }
+        std::vector<Value> items;
+        stepper(items, ids, rail, now, std::move(body), std::move(nav));
+        add_section(key, title, items);
     };
-    // Back / Next (Finish on the last step); Next stays off until the step is good
-    const bool step_ok = now == 1 ? game_done : quality_done;
-    Value nav = array();
-    if (now > 1) nav.items.push_back(packed(button(p + "back", "Back", "secondary"), "left"));
-    if (now < 2) nav.items.push_back(packed(button("native:setup:recheck", "Check again", "secondary"), "left"));
-    if (now < 2 || !complete) {   // once set up, the last step needs no Finish
-        Value next = button(p + (now < 2 ? "next" : "finish"), now < 2 ? "Next" : "Finish setup", "primary");
-        if (!step_ok) next.set("disabled", Value::boolean(true));
-        nav.items.push_back(packed(std::move(next), "right"));
-    }
-    std::vector<Value> items;
-    stepper(items, p, lines, now, std::move(body), std::move(nav));
-    add_section("wizard", complete ? "Your game" : "Set up your game", items);
-    std::vector<Value> tlou_items;
-    tlou_step(tlou_items);
-    add_section("tlou", TLOU_TITLE, tlou_items);
+    auto state_of = [&](const Value &check) { return check.get("absent") ? std::string("none") : str_or(check.get("state"), "none"); };
+    auto reason_of = [&](const Value &check) { return str_or(check.get("reason"), ""); };
+    auto collection = [&] {
+        const Value &update = steps && steps->get("update_check") ? *steps->get("update_check") : none;
+        auto quality = [&](std::vector<Value> &items) {
+            if (!is_tlou(state)) return quality_step(items);
+            for (auto &v : auto_setup_rows(state)) items.push_back(std::move(v));
+            step_text(items, "tlou_note", "To choose one game's own quality level, pick that Uncharted game at the top.");
+        };
+        wizard("wizard", "Uncharted: The Nathan Drake Collection", p, "setup_step",
+               {{"Game dump", state_of(game_check), reason_of(game_check), false, game_step},
+                {"Quality level", quality_done && game_done ? "ok" : "none", "", false, quality},   // done once the step before it is
+                {"Update", state_of(update), reason_of(update), true, update_step},
+                {"DLCs", any_dlc() ? "ok" : "none", "", true, dlc_step}}, "setup_recheck", !complete);
+    };
+    auto tlou_section = [&] {
+        const Value &game = check_of("game_check"), &update = check_of("update_check"), &dlc = check_of("dlc_check");
+        const bool set_up = config_bool(state, "tlou_setup_done", false);
+        wizard("tlou", "The Last of Us Remastered", p + "tlou_", "tlou_setup_step",
+               {{"Game dump", state_of(game), reason_of(game), false, tlou_game_step},
+                {"Quality level", state_of(game) == "ok" ? "ok" : "none", "", false, tlou_quality_step},
+                {"Update", state_of(update), reason_of(update), true, tlou_update_step},
+                {"DLCs", state_of(dlc), reason_of(dlc), true, tlou_dlc_step}}, "", is_tlou(state) && !set_up);
+    };
+    if (is_tlou(state)) { tlou_section(); collection(); }   // the selected game's section comes first
+    else { collection(); tlou_section(); }
     for (auto &s : page.items) s.set("column", Value::text("wide"));   // one under the other: the steps keep the whole width
     return page;
 }
@@ -1282,28 +1373,34 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
         return true;
     }
     if (id == "native:setup:auto_apply") return auto_setup(state, changes);   // core.cpp auto_setup_all, one game at a time
-    const std::string go = "native:setup:goto:";
-    if (kind == "button" && id.compare(0, go.size(), go) == 0) {   // a done step's check: back to that step
-        changes.config.set("setup_step", Value::integer(std::max(1, std::atoi(id.c_str() + go.size()))));
-        return true;
-    }
-    if (kind == "button" && (id == "native:setup:next" || id == "native:setup:back")) {
-        const Value *steps = state.tools.get("steps");
-        auto good = [&](const char *key) {
-            const Value *c = steps ? steps->get(key) : nullptr;
-            return c && str_or(c->get("state"), "") == "ok";
-        };
-        const int first_open = !good("game_check") ? 1 : 2;
-        int now = std::max(1, std::min((int)config_num(state, "setup_step", 1), first_open));
-        now = id == "native:setup:back" ? std::max(1, now - 1) : std::min(first_open, now + 1);
-        changes.config.set("setup_step", Value::integer(now));
-        return true;
-    }
-    if (kind == "button" && (id == "native:setup:recheck" || id == "native:setup:finish")) {
+    // both sections' steps ("native:setup:next", "native:setup:tlou_next"): a done step's check goes back to that step
+    const bool own = id.compare(0, 18, "native:setup:tlou_") == 0;
+    const std::string key = id.compare(0, 13, "native:setup:") == 0 ? id.substr(own ? 18 : 13) : "";
+    const char *const counter = own ? "tlou_setup_step" : "setup_step";
+    auto call = [&](const char *name, Value value = Value::null()) {
         changes.call = Value::object();
-        changes.call.set("name", Value::text(id == "native:setup:recheck" ? "setup_recheck" : "setup_finish"));
+        changes.call.set("name", Value::text(name));
+        if (value.kind != Value::Null) changes.call.set("value", std::move(value));
+        return true;
+    };
+    if (kind == "button" && key.compare(0, 5, "goto:") == 0) {
+        changes.config.set(counter, Value::integer(std::max(1, std::atoi(key.c_str() + 5))));
         return true;
     }
+    if (kind == "button" && (key == "next" || key == "back")) {
+        const Value *part = state.tools.get(own ? "tlou" : "steps");
+        const Value *check = part ? part->get("game_check") : nullptr;
+        const bool game_ok = check && str_or(check->get("state"), "") == "ok";
+        const Value *settings = game_settings(state);
+        const bool quality_ok = own || is_tlou(state) || (settings && !str_or(settings->get("preset"), "").empty());
+        const int now = setup_step_now(state, counter, game_ok, quality_ok) + (key == "next" ? 1 : -1);
+        changes.config.set(counter, Value::integer(std::max(1, now)));   // never past a step that is not good: setup_step_now
+        return true;
+    }
+    if (kind == "button" && key == "recheck") return call("setup_recheck");
+    if (kind == "button" && key == "look") return call("mp_recheck");   // the update's and the DLCs' folders again
+    if (kind == "button" && key == "finish") return call(own ? "tlou_finish" : "setup_finish");
+    if (kind == "click" && own && key.compare(0, 4, "fps:") == 0) return call("tlou_fps", Value::text(key.substr(4)));
     const std::string prefix = "native:setup:preset:";
     if (kind != "click" || id.compare(0, prefix.size(), prefix) != 0) return false;
     const std::string name = id.substr(prefix.size());
@@ -1966,6 +2063,9 @@ bool act_tools(const std::string &id, const std::string &kind, Changes &changes)
     for (auto &b : SETUP_UPDATE) known = known || action == b.action;
     for (auto &b : TLOU_GAME) known = known || action == b.action;
     for (auto &b : TLOU_UPDATE) known = known || action == b.action;
+    for (auto &b : TLOU_DLC) known = known || action == b.action;
+    for (auto &b : U2_DLC) known = known || action == b.action;
+    for (auto &b : U3_DLC) known = known || action == b.action;
     if (!known) return false;
     changes.call = Value::object();
     changes.call.set("name", Value::text(action));
@@ -3517,10 +3617,6 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
 // installed by the launcher (core.cpp ps3_install) with the keys from RPCS3's key files. A package is installed only
 // with its RAP, except the game's own update (no licence). Its buttons sit beside the folder's (game_buttons); what is
 // chosen, found or missing is the step's check line (core.cpp u3_checks / u2_checks).
-// Step 3's description, the same for both games
-const char *const DLC_HINT = "Optional: the DLC map packs, looked for in your game folder first, then in a folder you "
-                             "choose (RPCS3's dev_hdd0/game, any region), or installed from a DLC package (.pkg) with "
-                             "its RAP licence.";
 // steps 2 and 3's buttons side by side: the folder's (each "<key>:<action>"), then the package's (key "pkg" for the
 // game, "dlc" for a DLC)
 Value game_buttons(const std::string &p, std::initializer_list<std::pair<const char *, const char *>> folder,

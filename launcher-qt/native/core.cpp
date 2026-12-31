@@ -937,7 +937,7 @@ std::string update_text() {
 // changes or the player asks to check again: the file check looks at every game file.
 
 
-struct StepCheck { std::string state = "none", reason, detail; };
+struct StepCheck { std::string state = "none", reason, detail; bool absent = false; };   // absent: optional files that are not there
 struct SetupCheck {
     std::string game_dir, update_dir;
     bool valid = false;
@@ -1190,12 +1190,66 @@ bool is_tlou_dir(const std::string &dir) { return is_game_dir(dir) && is_file(jo
 
 struct TlouSetup {
     StepCheck game, update;
-    std::string dir, title, progress_game, progress_update;   // progress_*: a package install's line
+    StepCheck dlc;
+    std::string dir, title, progress_game, progress_update, progress_dlc;   // progress_*: a package install's line
     long long at = 0, gen = 0;       // when it was looked at; the running file check
     bool running = false, have = false, tell_result = false;   // tell_result: Check game files was pressed
     std::pair<int, std::string> result;
 } g_tlou;
 
+
+// The Last of Us's DLCs: the player's own dumped add-on folders (launcher.json tlou_dlc; each one, or the folders in it,
+// holds sce_sys/param.sfo). The runtime shows them to the game as installed (gow3_pc/src/runtime_content.cpp).
+struct TlouDlc { std::string folder, name, label; bool files = true; };   // files: false = it only unlocks something
+bool tlou_dlc_of(const std::string &folder, TlouDlc &d) {
+    if (!is_file(join(join(folder, "sce_sys"), "param.sfo"))) return false;
+    const std::string id = sfo_text(folder, "CONTENT_ID"), game = g_tlou.title;
+    if (sfo_text(folder, "CATEGORY").compare(0, 1, "a") != 0 || id.size() != 36 || id.compare(7, 9, game) != 0 || game.empty()) return false;
+    d = {folder, sfo_text(folder, "TITLE"), id.substr(20), sfo_text(folder, "CATEGORY") != "al"};   // UP9000-CUSA00552_00-<16 characters: the DLC's label>
+    return true;
+}
+std::vector<TlouDlc> tlou_dlcs_in(const std::string &folder) {
+    std::vector<TlouDlc> found;
+    TlouDlc d;
+    if (tlou_dlc_of(folder, d)) return {d};
+    std::error_code ec;
+    for (const auto &e : std::filesystem::directory_iterator(port::path_utf8(folder), ec))
+        if (e.is_directory(ec) && tlou_dlc_of(port::utf8(e.path()), d)) found.push_back(d);
+    return found;
+}
+Value list_of(const Value *v);
+std::vector<TlouDlc> tlou_dlcs() {
+    std::vector<TlouDlc> all;
+    for (auto &f : list_of(g.config.get("tlou_dlc")).items)
+        for (auto &d : tlou_dlcs_in(as_path(text(&f))))
+            if (std::none_of(all.begin(), all.end(), [&](const TlouDlc &x) { return x.label == d.label; })) all.push_back(d);
+    return all;
+}
+StepCheck tlou_dlc_look() {
+    StepCheck c;
+    std::string names;
+    int n = 0;
+    for (auto &d : tlou_dlcs()) { names += (n ? "\n" : "") + (d.name.empty() ? d.label : d.name); ++n; }
+    if (!n) {
+        const bool chosen = !list_of(g.config.get("tlou_dlc")).items.empty();
+        c.state = chosen ? "bad" : "none";
+        c.reason = chosen ? "The DLC folders you added are not there any more, or are for another region of the game."
+                          : "No DLC added: the game plays without.";
+        c.absent = !chosen;
+        return c;
+    }
+    c.state = "ok";
+    c.reason = std::to_string(n) + (n == 1 ? " DLC" : " DLCs") + " added.";
+    c.detail = names;
+    return c;
+}
+void tlou_dlc_add(const std::string &folder) {
+    Value list = array();
+    for (auto &f : list_of(g.config.get("tlou_dlc")).items) if (text(&f) != folder) list.items.push_back(f);
+    list.items.push_back(Value::text(folder));
+    change_config("tlou_dlc", list);
+    g_tlou.at = 0;
+}
 void tlou_compare(const std::string &dir) {   // every file of the list, in a thread
     g_tlou.running = true;
     g_tlou.have = false;
@@ -1215,7 +1269,6 @@ void tlou_compare(const std::string &dir) {   // every file of the list, in a th
                                                                       : "Some game files are missing or damaged. Unpack or "
                                                                         "dump the game again.\n\n") + out->second.substr(0, 1500));
         }
-        if (tlou() && g.tab == "setup" && setup_complete()) show_tab("overview", false);
         if (!g.playing) game_status();
     });
 }
@@ -1272,6 +1325,7 @@ void tlou_look() {
     }
     g_tlou.game = c;
     g_tlou.update = u;
+    g_tlou.dlc = tlou_dlc_look();
 }
 const TlouSetup &tlou_check(bool again = false) {
     const std::string dir = tlou_dir();
@@ -1297,6 +1351,7 @@ Value step_value(const StepCheck &c) {
     v.set("state", Value::text(c.state));
     v.set("reason", Value::text(c.reason));
     v.set("detail", Value::text(c.detail));
+    if (c.absent) v.set("absent", Value::boolean(true));
     return v;
 }
 
@@ -1318,6 +1373,10 @@ Value tlou_lines() {   // SETUP's section of The Last of Us
     t.set("update", Value::text(!s.progress_update.empty() ? s.progress_update : ""));
     t.set("game_check", step_value(s.game));
     t.set("update_check", step_value(s.update));
+    t.set("dlc", Value::text(s.progress_dlc));
+    t.set("dlc_check", step_value(s.dlc));
+    const Value ini = tlou() ? g.ini : read_ini("tlou");
+    t.set("fps", Value::text(text(ini, "fps_limit") == "30" ? "30" : "60"));
     return t;
 }
 Value tools_lines() {
@@ -3104,6 +3163,9 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
     if (tlou()) {   // "0": no update, also not one beside the folder that is not good (tlou_look)
         const bool good = tlou_check().update.state == "ok" && !tlou_update().empty();
         env.push_back({"UNCHARTED_UPDATE", Value::text(good ? tlou_update() : "0")});
+        std::string dlcs;   // the DLCs the game may see (gow3_pc/src/runtime_content.cpp)
+        for (auto &d : tlou_dlcs()) dlcs += (dlcs.empty() ? "" : "|") + d.label + (d.files ? ",4," : ",0,") + d.folder;
+        if (!dlcs.empty()) env.push_back({"UNCHARTED_ADDCONT", Value::text(dlcs)});
     } else {
         u3_env(env);
         u2_env(env, overlay);
@@ -4314,6 +4376,7 @@ StepCheck u3_dlc_check(const std::vector<std::string> &folders, const std::strin
             c.reason += (c.reason.empty() ? "" : "\n") + std::string("DLC map pack") + (packs.size() > 1 ? "s " : " ") + packs +
                         " found in " + dlc_place(d, disc_at, "u3") + ".";
     }
+    c.absent = c.reason.empty();
     if (c.reason.empty()) c.reason = "No DLC found: the import runs without the DLC map packs, and their maps stay off.";
     const std::string pkg = chosen_pkg("u3mp_", "dlc");
     if (!pkg.empty()) c.reason += "\n" + pkg;
@@ -4324,6 +4387,7 @@ StepCheck u2_dlc_check(const std::string &game_folder) {
     StepCheck c;
     c.state = "ok";   // optional: the import runs without them
     const U2Dlc dlc = u2_dlc_source();
+    c.absent = dlc.folder.empty();
     if (dlc.folder.empty()) c.reason = "No DLC found: the import runs without the DLC map packs, and their maps stay off.";
     else
         c.reason = std::string(dlc.packs == 3 ? "Both DLC map packs" : dlc.packs == 1 ? "DLC map pack 1" : "DLC map pack 2") +
@@ -4646,8 +4710,8 @@ Value model() {
     native.set("gpu", gpu_state());
     native.set("specs", g.specs);
     native.set("game_dir", Value::text(play_dir()));
-    native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game", "tlou_dir", "tlou_update_dir"}) + g.progress_game_dir +
-                                            g.progress_update + g_tlou.progress_game + g_tlou.progress_update + tlou_check().game.state,
+    native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game", "tlou_dir", "tlou_update_dir", "tlou_dlc"}) + g.progress_game_dir +
+                                            g.progress_update + g_tlou.progress_game + g_tlou.progress_update + g_tlou.progress_dlc + tlou_check().game.state,
                                 2000, [] { return tools_lines(); }));   // reads the games' param.sfo: not 5 times a second
     if (g.tab == "u3mp" || g.tab == "multiplayer") {
         Value mp = mp_state(g.tab);
@@ -4655,12 +4719,12 @@ Value model() {
         native.set("mp", mp);
     }
     const std::string mp_setup = text(g.config, "mp_setup");
-    if (g.tab == "overview") {   // both games' multiplayer, the saves, and the online part when multiplayer is set up
+    if (g.tab == "overview" || g.tab == "setup") {   // both games' multiplayer (SETUP: its DLC step)
         Value both = mp_state("u3mp");
         const Value two = mp_state("multiplayer");
         if (const Value *u2 = two.get("u2")) both.set("u2", *u2);
         native.set("mp", both);
-        native.set("overview", overview_state());
+        if (g.tab == "overview") native.set("overview", overview_state());
     }
     Value m = Value::object();
     m.set("chrome", chrome());
@@ -5177,6 +5241,7 @@ void ps3pkg_start(const std::string &game, const std::string &elf, const std::st
 struct PkgInstall {
     bool busy = false;             // from the chosen file to the last message
     bool update = false;           // update 1.02, else the game
+    bool dlc = false;              // a DLC of The Last of Us
     bool tlou = false;             // The Last of Us (its update is 1.11), else the Collection
     ProcessHandle proc = nullptr;
     std::string log, part, target;
@@ -5187,7 +5252,7 @@ struct PkgInstall {
 struct PkgFacts {                  // what orbis says of a package
     bool readable = false, files = false, programs = false;   // programs: Uncharted 2's and 3's, only this game has both
     bool tlou = false;             // The Last of Us Remastered's (TLOU_ONLY_HERE)
-    std::string name, title, version, category;
+    std::string name, title, version, category, content;   // content: the content id
     double bytes = 0;
 };
 
@@ -5211,6 +5276,7 @@ PkgFacts pkg_facts(const std::string &orbis, const std::string &pkg) {
     f.title = text(*app, "title_id");
     f.version = text(*app, "app_version");
     f.category = text(*app, "category");
+    f.content = text(*app, "content_id");
     if (!orbis_json({orbis, "list", pkg, "--json"}, list)) return f;
     bool u2 = false, u3 = false;
     if (const Value *items = list.get("items"))
@@ -5248,7 +5314,8 @@ std::string in_gb(double bytes) {
 }
 
 void pkg_install_line(const std::string &text) {
-    if (pkg_install.tlou) (pkg_install.update ? g_tlou.progress_update : g_tlou.progress_game) = text;
+    if (pkg_install.dlc) g_tlou.progress_dlc = text;
+    else if (pkg_install.tlou) (pkg_install.update ? g_tlou.progress_update : g_tlou.progress_game) = text;
     else (pkg_install.update ? g.progress_update : g.progress_game_dir) = text;
 }
 std::string pkg_install_game() { return pkg_install.tlou ? tlou_dir() : game_dir(); }   // the game an update belongs to
@@ -5261,7 +5328,7 @@ void pkg_install_end(const char *kind, const std::string &message) {
 // why this package can't be the game, or update 1.02 of the game in use; "" when it can
 std::string pkg_refused(const PkgFacts &f, bool update) {
     if (!f.readable) return "This file can't be read as a PS4 package. It may be damaged or not completely copied.";
-    if (!f.files)
+    if (!f.files && !(pkg_install.dlc && f.category == "al"))   // "al": a DLC that only unlocks something has no files
         return "This package can't be unpacked on a PC: it is locked to the console, as the PlayStation Store ships it.\n\n"
                "Use a dump of your own copy from your PS4 or PS5 instead: a package made from the dump (a fake package, "
                "FPKG), or the dumped folder itself.";
@@ -5269,6 +5336,10 @@ std::string pkg_refused(const PkgFacts &f, bool update) {
     const bool patch = f.category == "gp";
     if (pkg_install.tlou) {
         const std::string game = sfo_text(tlou_dir(), "TITLE_ID");
+        if (pkg_install.dlc) {
+            if (f.category.compare(0, 1, "a") != 0 || f.content.size() != 36) return "This package is " + what + ", not a DLC.";
+            return f.title == game ? "" : "This package is " + what + ", but your game is " + game + ": use the DLC of the same region.";
+        }
         if (!update && patch) return "This package is an update (" + what + ", version " + f.version + "), not the game. Install the game first.";
         if (!update) return f.tlou ? "" : "This package is " + what + ", not The Last of Us Remastered.";
         if (f.title != game) return "This package is " + what + ", but your game is " + game + ": use the update of the same region.";
@@ -5318,6 +5389,20 @@ void tlou_choose(bool update) {
     });
 }
 
+void tlou_choose_dlc() {
+    if (g.playing) return tell("warning", "Please close the game first.");
+    if (!is_game_dir(tlou_dir())) return tell("warning", "Set the game folder first (Change game folder).");
+    ask_path("directory", "Pick a DLC's unpacked folder (it contains sce_sys), or a folder with several of them", parent_of(tlou_dir()),
+             array(), [](const Value &a) {
+        if (text(&a).empty()) return;
+        const std::string folder = as_path(text(&a));
+        if (tlou_dlcs_in(folder).empty())
+            return tell("error", "There is no DLC of your game in that folder. A DLC's folder holds sce_sys/param.sfo, and it must be "
+                                 "of the same region as the game (" + g_tlou.title + ").");
+        tlou_dlc_add(folder);
+    });
+}
+
 // all files are there: the folder gets its name and is used like a chosen one
 void pkg_install_finish() {
     PkgInstall &p = pkg_install;
@@ -5325,6 +5410,13 @@ void pkg_install_finish() {
     std::filesystem::rename(port::path_utf8(p.part), port::path_utf8(p.target), ec);
     if (ec) return pkg_install_end("error", "The files are unpacked, but the folder could not be renamed from " + p.part + " to " +
                                                 p.target + ". Rename it yourself, then choose it here.");
+    if (p.dlc) {
+        TlouDlc d;
+        if (!tlou_dlc_of(p.target, d)) return pkg_install_end("error", "The package is unpacked to " + p.target + ", but it is not a DLC of your game.");
+        tlou_dlc_add(p.target);
+        return pkg_install_end("info", (d.name.empty() ? std::string("The DLC") : d.name) + " is unpacked and will be used from now on:\n" + p.target +
+                                           "\n\nThe package is not needed any more.");
+    }
     if (!is_game_dir(p.target))
         return pkg_install_end("error", "The package is unpacked to " + p.target + ", but eboot.bin and sce_sys/param.sfo are not "
                                         "in it, so it can't be used.");
@@ -5381,12 +5473,12 @@ void pkg_install_poll() {
 
 void pkg_install_unpack(const std::string &pkg, const PkgFacts &f, const std::string &folder) {
     PkgInstall &p = pkg_install;
-    p.target = join(folder, f.title + (p.update ? "-update" : ""));
+    p.target = join(folder, f.title + (p.dlc ? "-" + f.content.substr(20) : p.update ? "-update" : ""));
     p.part = p.target + ".part";
     p.total = f.bytes;
     if (exists(p.target))
         return pkg_install_end("warning", "There is already a folder " + p.target + ".\n\nPick another place, or use that folder with " +
-                                              (p.update ? "Choose update folder." : "Change game folder."));
+                                              (p.dlc ? "Add DLC folder." : p.update ? "Choose update folder." : "Change game folder."));
     std::error_code ec;
     const auto space = std::filesystem::space(port::path_utf8(folder), ec);
     const double need = f.bytes - folder_bytes(p.part) + 1e9;   // 1 GB to spare
@@ -5400,29 +5492,30 @@ void pkg_install_unpack(const std::string &pkg, const PkgFacts &f, const std::st
     pkg_install_line("Unpacking the package ...");
 }
 
-void pkg_install_start(bool update, bool for_tlou = false) {
+void pkg_install_start(bool update, bool for_tlou = false, bool dlc = false) {
     PkgInstall &p = pkg_install;
     if (p.busy) return tell("info", "A package is being unpacked already: wait until it has finished.");
     if (g.playing) return tell("warning", "Please close the game first.");
-    if (update && !is_game_dir(for_tlou ? tlou_dir() : game_dir())) return tell("warning", "Set the game folder first (SETUP).");
+    if ((update || dlc) && !is_game_dir(for_tlou ? tlou_dir() : game_dir())) return tell("warning", "Set the game folder first (SETUP).");
     if (!is_file(orbis_program())) return tell("info", "The package tool (orbis) is not in this launcher package.");
     Value types = array();
     types.items = {pair("PS4 package", "*.pkg"), pair("All files", "*")};
-    ask_path("open", update ? for_tlou ? "Pick the package of your own update 1.11 dump" : "Pick the package of your own update 1.02 dump"
+    ask_path("open", dlc ? "Pick the package of your own DLC dump" : update ? for_tlou ? "Pick the package of your own update 1.11 dump" : "Pick the package of your own update 1.02 dump"
                             : "Pick the package of your own game dump", "", types,
-             [update, for_tlou](const Value &a) {
+             [update, for_tlou, dlc](const Value &a) {
         const std::string pkg = as_path(text(&a));
         if (text(&a).empty() || pkg_install.busy) return;
         pkg_install.busy = true;
         pkg_install.update = update;
         pkg_install.tlou = for_tlou;
+        pkg_install.dlc = dlc;
         pkg_install_line("Reading the package ...");
         auto facts = std::make_shared<PkgFacts>();
-        background([facts, pkg, orbis = orbis_program()]() { *facts = pkg_facts(orbis, pkg); }, [facts, pkg, update]() {
+        background([facts, pkg, orbis = orbis_program()]() { *facts = pkg_facts(orbis, pkg); }, [facts, pkg, update, dlc]() {
             const std::string why = pkg_refused(*facts, update);
             if (!why.empty()) return pkg_install_end("error", why);
-            ask_path("directory", "Pick where to unpack it (" + in_gb(facts->bytes) + "): the folder " + facts->title +
-                                      (update ? "-update" : "") + " is made there", parent_of(update ? pkg_install_game() : pkg), array(),
+            ask_path("directory", "Pick where to unpack it (" + in_gb(facts->bytes) + "): the folder " + facts->title + (dlc ? "-" + facts->content.substr(20) : "") +
+                                      (update ? "-update" : "") + " is made there", parent_of(update || dlc ? pkg_install_game() : pkg), array(),
                      [facts, pkg](const Value &where) {
                 if (text(&where).empty()) {
                     pkg_install_line("");
@@ -5474,6 +5567,21 @@ bool pkg_call(const std::string &name, const Value &v) {
     // SETUP's section of The Last of Us
     if (name == "tlou_game_pkg" || name == "tlou_update_pkg") return pkg_install_start(name == "tlou_update_pkg", true), true;
     if (name == "tlou_game_dir" || name == "tlou_update_dir") return tlou_choose(name == "tlou_update_dir"), true;
+    if (name == "tlou_dlc_pkg") return pkg_install_start(false, true, true), true;
+    if (name == "tlou_dlc_dir") return tlou_choose_dlc(), true;
+    if (name == "tlou_dlc_clear") return change_config("tlou_dlc", array()), g_tlou.at = 0, true;   // the folders themselves stay
+    if (name == "tlou_fps") {   // SETUP's quality step
+        const Value fps = Value::text(text(&v) == "30" ? "30" : "60");
+        if (tlou()) return change_ini("fps_limit", fps), true;
+        Value ini = Value::object();
+        ini.set("fps_limit", fps);
+        return write_ini("tlou", ini), true;
+    }
+    if (name == "tlou_finish") {
+        if (tlou_check().game.state != "ok") return true;   // the step's check again
+        change_config("tlou_setup_done", Value::boolean(true));
+        return show_tab("overview", true), true;
+    }
     if (name == "tlou_check") {
         if (!is_tlou_dir(tlou_dir())) return tell("warning", "Set the game folder first (Change game folder)."), true;
         g_tlou.tell_result = true;
@@ -5574,6 +5682,7 @@ void call(const std::string &name, const Value *value) {
     }
     else if (name == "setup_finish") {
         if (!setup_ready()) return;   // the steps' checks again: a page is never the only gate
+        if (tlou()) select_game("u1", true);   // the Collection's section, finished while The Last of Us is selected
         change_config("setup_done", Value::boolean(true));
         if (!g.playing) game_status();
         if (!text(g.config, "mp_setup").empty()) { show_tab("overview", true); return; }

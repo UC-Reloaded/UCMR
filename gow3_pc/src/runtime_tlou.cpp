@@ -272,7 +272,7 @@ const RuntimeExport exports[] = {
     {"sceNpWebApiCreateHandle", signed_out}, {"sceNpWebApiCreateServicePushEventFilter", signed_out},
     {"sceNpWebApiRegisterServicePushEventCallback", signed_out}, {"sceNpWebApiDeleteServicePushEventFilter", ok},
     {"sceNpCommerceShowPsStoreIcon", ok}, {"sceNpCommerceHidePsStoreIcon", ok},
-    {"sceAppContentAddcontMount", signed_out}, {"sceAppContentAddcontEnqueueDownload", signed_out},
+    {"sceAppContentAddcontEnqueueDownload", signed_out},
     {"sceVoiceGetMuteFlag", voice_mute}, {"sceVoiceSetMuteFlag", ok}, {"sceVoiceSetMuteFlagAll", ok},
     {"sceVoiceGetVolume", voice_volume}, {"sceVoiceSetVolume", ok},
     {"sceImeUpdate", ok}, {"sceImeKeyboardOpen", keyboard_open}, {"sceImeKeyboardClose", ok},
