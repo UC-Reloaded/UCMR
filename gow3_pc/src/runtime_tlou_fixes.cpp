@@ -1,6 +1,7 @@
 /* The Last of Us Remastered: changes to its code in memory, found by their bytes (versions 1.00 and 1.11 differ only in
  * where they are). Installed instead of the Uncharted fixes, before the image gets its protection. */
 #include "runtime.h"
+#include "tlou/online.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -71,9 +72,36 @@ const char *longer_frame_limit(unsigned char *image, uint64_t size) {
     return "no 20.0 in the image";
 }
 
+/* Going online, the game downloads patches of its maps and newer menu texts from its maker's server, which is gone. A
+ * switch in the game leaves them out and uses what the disc (or the update) has: those branches are always taken. */
+const char *no_downloads(unsigned char *image, uint64_t size) {
+    constexpr std::string_view kSwitch("\x3D\x2E\0\0\0", 5);        /* the end of: cmp byte [register+2E3Dh],0; then je */
+    constexpr std::string_view kPatches("\xBF\x9F\xF1\x45\x4E", 5); /* or the list of patches: mov edi,4E45F19Fh */
+    constexpr std::string_view kTexts("\x49\x8D\x88\x18\x05", 5);   /* or the download folder: lea rcx,[r8+518h] */
+    auto *const text = reinterpret_cast<char *>(image);
+    const std::boyer_moore_searcher searcher(kSwitch.begin(), kSwitch.end());
+    bool patches = false, texts = false;
+    for (char *from = text + 2, *to = text + size; (from = std::search(from, to, searcher)) != to; ++from) {
+        char *const jump = from + kSwitch.size();
+        if (from[-2] != '\x80' || to - jump < 40) continue;
+        const std::string_view next(jump, 36), at = next.substr(6, 5);
+        bool *const found = at == kPatches ? &patches : at == kTexts ? &texts : nullptr;
+        if (!found) continue;
+        if (jump[0] == '\x74') jump[0] = '\xEB';
+        else if (jump[0] == '\x0F' && jump[1] == '\x84') jump[0] = '\x90', jump[1] = '\xE9';
+        else continue;
+        *found = true;
+    }
+    return !patches ? "patches not found" : !texts ? "texts not found" : nullptr;
+}
+
 }  // namespace
 
 void runtime_tlou_install(unsigned char *image, uint64_t size) {
+    runtime_tlou_online_install(image, size);
     const char *why = longer_frame_limit(image, size);
     std::printf("The Last of Us: a frame may take 20 seconds: %s\n", why ? why : "on");
+    if (!tlou::online_enabled()) return;
+    why = no_downloads(image, size);
+    std::printf("The Last of Us: no downloads from its old server: %s\n", why ? why : "on");
 }
