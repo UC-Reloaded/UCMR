@@ -1009,7 +1009,7 @@ static void paintTabIcon(QPainter *p, const QString &name, const QColor &c)
         p->drawArc(QRectF(13.2, 3.6, 5, 5), -90 * 16, 180 * 16);
         p->drawLine(QPointF(10, 10.8), QPointF(10, 14.5));
         p->drawRoundedRect(QRectF(6.5, 14.5, 7, 3), 1, 1);
-    } else if (name == "u3mp" || name == "multiplayer") {   // two players
+    } else if (name == "u3mp" || name == "multiplayer" || name == "tlou_mp") {   // two players
         p->drawEllipse(QPointF(7.5, 6.5), 2.8, 2.8);
         p->drawArc(QRectF(2, 11, 11, 10), 0, 180 * 16);
         p->drawEllipse(QPointF(14, 7.5), 2.3, 2.3);

@@ -120,10 +120,12 @@ Value play_env(const Value &config, const std::wstring &user_dir) {
     set("UNCHARTED_UNLOCK_REWARDS", truthy_or(get("unlock_rewards"), false) ? "1" : "0");
     // The cheats and the game speed are not passed here: the runtime takes them from the live settings file below
     // (core.cpp write_voice_settings, runtime_env.cpp cheats), so they also change while the game runs.
-    // Multiplayer (U3) -> Voice chat: off | open | ptt, the push-to-talk key and the volume (u3voice reads them)
-    set("UNCHARTED_VOICE", str_of(get("u3mp_voice"), "open"));
-    set("UNCHARTED_VOICE_PTT_KEY", str_of(get("u3mp_voice_key"), "T"));
-    set("UNCHARTED_VOICE_VOLUME", str_of(get("u3mp_voice_volume"), "1"));
+    // Multiplayer (U3 or The Last of Us) -> Voice chat: off | open | ptt, the push-to-talk key and the volume (u3voice
+    // reads them)
+    const std::string voice = str_of(get("game"), "") == "tlou" ? "tlou_" : "u3mp_";
+    set("UNCHARTED_VOICE", str_of(get((voice + "voice").c_str()), "open"));
+    set("UNCHARTED_VOICE_PTT_KEY", str_of(get((voice + "voice_key").c_str()), "T"));
+    set("UNCHARTED_VOICE_VOLUME", str_of(get((voice + "voice_volume").c_str()), "1"));
     // Multiplayer (U2) -> Voice chat, the same three (u2mp/voice.cpp reads them)
     set("UNCHARTED_U2MP_VOICE", str_of(get("u2mp_voice"), "open"));
     set("UNCHARTED_U2MP_VOICE_PTT_KEY", str_of(get("u2mp_voice_key"), "T"));

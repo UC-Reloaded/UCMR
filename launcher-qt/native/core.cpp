@@ -740,7 +740,7 @@ void write_voice_settings() {
     if (g.user_dir.empty()) return;
     std::string text = "# Settings from the launcher that a running game reads again when they change (voice chat, "
                        "EXPERIMENTAL -> Gameplay, CHEATS).\n";
-    for (const char *game : {"u2mp_", "u3mp_"})
+    for (const char *game : {"u2mp_", "u3mp_", "tlou_"})
         for (const auto &[key, fallback] : {std::pair<const char *, const char *>{"voice", "open"}, {"voice_key", "T"},
                                             {"voice_volume", "1"}}) {
             const Value *v = g.config.get(std::string(game) + key);
@@ -2512,7 +2512,12 @@ Value online_host() {
     return h;
 }
 // the game OVERVIEW's multiplayer box shows: the one picked at the top (Uncharted 1: Uncharted 3's)
-std::string overview_online_game() { return game_key() == "u2" ? "u2" : "u3"; }
+std::string overview_online_game() { return tlou() ? "tlou" : game_key() == "u2" ? "u2" : "u3"; }
+// each game's MULTIPLAYER tab, and the game a tab's online part belongs to ("": no such tab)
+const char *mp_tab() { return tlou() ? "tlou_mp" : game_key() == "u2" ? "multiplayer" : "u3mp"; }
+std::string mp_tab_game(const std::string &tab) {
+    return tab == "tlou_mp" ? "tlou" : tab == "multiplayer" ? "u2" : tab == "u3mp" ? "u3" : "";
+}
 void online_apply(const Value &r) {
     if (const Value *c = r.get("config"))
         for (auto &f : c->fields)
@@ -2595,7 +2600,7 @@ Value online_page(const std::string &game) {
 // OVERVIEW (the game picked at the top)
 void online_act(const std::string &id, const std::string &kind, const Value &value) {
     if (!g.online) return;
-    Value act = online_op("act", g.tab == "multiplayer" ? "u2" : g.tab == "overview" ? overview_online_game() : "u3");
+    Value act = online_op("act", !mp_tab_game(g.tab).empty() ? mp_tab_game(g.tab) : overview_online_game());
     act.set("id", Value::text(id));
     act.set("kind", Value::text(kind));
     act.set("value", value);
@@ -3166,6 +3171,10 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
         std::string dlcs;   // the DLCs the game may see (gow3_pc/src/runtime_content.cpp)
         for (auto &d : tlou_dlcs()) dlcs += (dlcs.empty() ? "" : "|") + d.label + (d.files ? ",4," : ",0,") + d.folder;
         if (!dlcs.empty()) env.push_back({"UNCHARTED_ADDCONT", Value::text(dlcs)});
+        // Factions online: the library that links the players over RPCN (gow3_pc/src/runtime_tlou_rooms.cpp)
+        const std::string online_lib = join(join(g.u3mp_dir, "online"), port::library_name("u2_online"));
+        env.push_back({"UNCHARTED_TLOU_ONLINE_LIB", is_file(online_lib) ? Value::text(online_lib) : Value::null()});
+        online_env(env, "tlou");
     } else {
         u3_env(env);
         u2_env(env, overlay);
@@ -3366,7 +3375,7 @@ bool tab_locked(const std::string &name) {
 // the tabs whose settings are the Collection's alone, hidden while The Last of Us is selected
 bool tab_hidden(const std::string &name) {
     if (!tlou()) return false;
-    for (const char *t : {"cheats", "experimental", "trophies", "u3mp", "multiplayer"})
+    for (const char *t : {"cheats", "experimental", "trophies"})
         if (name == t) return true;
     return false;
 }
@@ -3374,8 +3383,7 @@ bool tab_hidden(const std::string &name) {
 void show_tab(std::string name, bool save) {
     if (tab_hidden(name)) name = "overview";
     if (tab_locked(name)) name = "setup";
-    if (name == "multiplayer" && game_key() != "u2") name = "u3mp";
-    if (name == "u3mp" && game_key() == "u2") name = "multiplayer";
+    if (!mp_tab_game(name).empty()) name = mp_tab();
     g.tab = name;
     if (save && text(g.config, "tab") != name) change_config("tab", Value::text(name));
 }
@@ -3386,9 +3394,8 @@ void select_game(std::string key, bool save) {
     g.config.set("game", Value::text(key));
     if (save) write_config();
     if (changed) reload_ini();   // settings are per game, so load the new one's ini
-    // the Multiplayer tab: Uncharted 2's while it is chosen, Uncharted 3's otherwise
-    if (key == "u2" && g.tab == "u3mp") show_tab("multiplayer", false);
-    if (key != "u2" && g.tab == "multiplayer") show_tab("u3mp", false);
+    // the Multiplayer tab: the chosen game's (Uncharted 1: Uncharted 3's)
+    if (!mp_tab_game(g.tab).empty()) show_tab(mp_tab(), false);
     if (other) show_tab(g.tab, false);   // The Last of Us and the Collection have their own setup and tabs
     gate();
     if (!g.playing) game_status();   // after gate: the new game's own update keeps PLAY off, or it is ready
@@ -3398,7 +3405,7 @@ void select_game(std::string key, bool save) {
 
 const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
                                {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"}, {"trophies", "TROPHIES"},
-                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"release_notes", "RELEASE NOTES"},
+                               {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"tlou_mp", "MULTIPLAYER"}, {"release_notes", "RELEASE NOTES"},
                                {"launcher", "LAUNCHER"}};
 
 Value chrome() {
@@ -3419,7 +3426,7 @@ Value chrome() {
         e.set("name", Value::text(t[0]));
         e.set("label", Value::text(t[1]));
         const std::string name = t[0];
-        e.set("visible", Value::boolean(tab_hidden(name) ? false : name == "u3mp" ? game_key() != "u2" : name == "multiplayer" ? game_key() == "u2" : true));
+        e.set("visible", Value::boolean(tab_hidden(name) ? false : mp_tab_game(name).empty() || name == mp_tab()));
         e.set("selected", Value::boolean(name == g.tab));
         e.set("locked", Value::boolean(tab_locked(name)));
         tabs.items.push_back(std::move(e));
@@ -4713,7 +4720,11 @@ Value model() {
     native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game", "tlou_dir", "tlou_update_dir", "tlou_dlc"}) + g.progress_game_dir +
                                             g.progress_update + g_tlou.progress_game + g_tlou.progress_update + g_tlou.progress_dlc + tlou_check().game.state,
                                 2000, [] { return tools_lines(); }));   // reads the games' param.sfo: not 5 times a second
-    if (g.tab == "u3mp" || g.tab == "multiplayer") {
+    if (g.tab == "tlou_mp") {
+        Value mp = Value::object();
+        mp.set("pkg", pkg_model());
+        native.set("mp", mp);
+    } else if (g.tab == "u3mp" || g.tab == "multiplayer") {
         Value mp = mp_state(g.tab);
         mp.set("pkg", pkg_model());   // the console package makers (pages.cpp crossplay_section)
         native.set("mp", mp);
@@ -4729,11 +4740,11 @@ Value model() {
     Value m = Value::object();
     m.set("chrome", chrome());
     m.set("tab", Value::text(g.tab));
-    const bool mp_tab = g.tab == "u3mp" || g.tab == "multiplayer";
-    Value online = mp_tab ? online_page(g.tab == "u3mp" ? "u3" : "u2")
-                   : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page(overview_online_game())
+    const bool on_mp_tab = !mp_tab_game(g.tab).empty();
+    Value online = on_mp_tab ? online_page(mp_tab_game(g.tab))
+                   : g.tab == "overview" && (tlou() || mp_setup == "done" || mp_setup == "wanted") ? online_page(overview_online_game())
                                                                                           : array();
-    if (mp_tab || g.tab == "overview") {   // a part of the page (Multiplayer: its RPCN part; OVERVIEW: account and friends)   // the Multiplayer setup's account step, or a panel of OVERVIEW
+    if (on_mp_tab || g.tab == "overview") {   // a part of the page (Multiplayer: its RPCN part; OVERVIEW: account and friends)   // the Multiplayer setup's account step, or a panel of OVERVIEW
         native.set("online_page", online);
         online = array();
     }
@@ -5692,12 +5703,12 @@ void call(const std::string &name, const Value *value) {
             [](const Value &yes) {
                 change_config("mp_setup", Value::text(yes.truthy() ? "wanted" : "skipped"));
                 if (yes.truthy()) change_config("mp_section", Value::text("import"));   // the tab opens at the setup steps
-                show_tab(yes.truthy() ? (game_key() == "u2" ? "multiplayer" : "u3mp") : "overview", true);
+                show_tab(yes.truthy() ? mp_tab() : "overview", true);
             });
     } else if (name == "mp_start") {   // OVERVIEW's "Set up multiplayer"
         change_config("mp_setup", Value::text("wanted"));
         change_config("mp_section", Value::text("import"));
-        show_tab(game_key() == "u2" ? "multiplayer" : "u3mp", true);
+        show_tab(mp_tab(), true);
     } else if (name == "mp_finish") {
         change_config("mp_setup", Value::text("done"));
         show_tab("overview", true);

@@ -57,6 +57,7 @@ const char ENTROPY[] = "U3MP launcher online settings v1";
 const char *const HANDOFF_VAR = "U3MP_HANDOFF";              // read by the helper (v7.59 rp_handoff)
 const char *const RELAY_VAR = "U3MP_RELAY";                  // read by the helper (v7.89 rp_relay)
 const char *const U2_RELAY_VAR = "UNCHARTED_U2MP_RELAY";     // read by Uncharted 2's u2_online.dll
+const char *const TLOU_RELAY_VAR = "UNCHARTED_TLOU_RELAY";   // read by the runtime for The Last of Us
 const char *const U2_HOST_VAR = "UNCHARTED_U2MP_RPCN_HOST";  // u2_online.dll: the server's UDP address server host
 const char *const U2_RECENT_VAR = "UNCHARTED_U2MP_RECENT";    // u2_online.dll: where it notes the players met
 const int RECENT_ROWS = 20;         // "Recently played" shows the newest this many
@@ -238,9 +239,11 @@ bool parse_server(const std::string &typed, std::string &host, int &port) {
 }
 std::string server_key(const std::string &host, int port) { return lower(host) + ":" + std::to_string(port); }
 
-const char *game_name(const std::string &game) { return game == "u2" ? "Uncharted 2" : "Uncharted 3"; }
-std::string other_game(const std::string &game) { return game == "u2" ? "u3" : "u2"; }
-std::string game_of(const std::string &game) { return game == "u2" ? "u2" : "u3"; }
+const char *const GAMES[] = {"u3", "u2", "tlou"};
+const char *game_name(const std::string &game) {
+    return game == "u2" ? "Uncharted 2" : game == "tlou" ? "The Last of Us" : "Uncharted 3";
+}
+std::string game_of(const std::string &game) { return game == "u2" || game == "tlou" ? game : "u3"; }
 
 // ---------------------------------------------------------------------------------------------- the section
 
@@ -308,6 +311,7 @@ struct Section {
     bool open = false, alive = false, direct = false, lingering = false;
     Value settings = Value::object();
     std::map<std::string, DnsBox> dns;                    // per game ("u3", "u2")
+    bool tlou_started = false;                           // its account was signed in by itself
     std::string dns_checking;                             // "<game> <address>" being checked now (one at a time)
     std::vector<std::string> dns_queue;                   // checks waiting ("<game> <address>")
     std::string default_key, default_host;
@@ -532,11 +536,11 @@ void set_picked(Value &s, const std::string &game, const std::string &skey, cons
     if (m->fields.empty()) gl->remove(game_of(game));
     if (gl->fields.empty()) s.remove("game_logins");
 }
-// `game` now uses `user` on its server; the other game, when it plays on the same server, keeps the login it has in
+// `game` now uses `user` on its server; every other game that plays on the same server keeps the login it has in
 // `s` (the settings being changed: a rename there already moved it)
 void pick_login(Value &s, const std::string &game, const std::string &skey, const std::string &user) {
-    const std::string other = other_game(game);
-    if (key_of(other) == skey) set_picked(s, other, skey, picked_user(s, other, skey));
+    for (const std::string other : GAMES)
+        if (other != game_of(game) && key_of(other) == skey) set_picked(s, other, skey, picked_user(s, other, skey));
     set_picked(s, game, skey, user);
 }
 // a login's own switch: DISCONNECT turns it off for that login only (the server's "connect" stays for older launchers)
@@ -576,7 +580,10 @@ Account *find_account(const std::string &id) {
     auto it = g.accounts.find(id);
     return it == g.accounts.end() ? nullptr : it->second.get();
 }
-bool in_use(const Account &a) { return a.id == id_of("u3") || a.id == id_of("u2"); }
+bool in_use(const Account &a) {
+    return std::any_of(std::begin(GAMES), std::end(GAMES), [&](const char *game) { return a.id == id_of(game); });
+}
+bool in_use_by_uncharted(const Account &a) { return a.id == id_of("u3") || a.id == id_of("u2"); }
 bool same_account() { return id_of("u3") == id_of("u2"); }
 // the login Uncharted 3 signs in with by itself (without a relay): its own pick
 std::string u3_self_login() { return picked_user(g.settings, "u3", g.default_key); }
@@ -766,7 +773,7 @@ void finish_save(Account &a, Derived &d) {
             for (size_t n = 0; n < list.items.size(); ++n)
                 if (lower(text_of(list.items[n].get("user"))) == lower(d.edit)) { list.items.erase(list.items.begin() + n); break; }
             if (lower(text_of(ls.get("default"))) == lower(d.edit)) ls.set("default", Value::text(d.user));
-            for (const char *gm : {"u3", "u2"})
+            for (const char *gm : GAMES)
                 if (lower(picked_user(g.settings, gm, a.key)) == lower(d.edit)) set_picked(s, gm, a.key, d.user);
         }
         Value *e = login_entry_in(ls, d.user);
@@ -917,7 +924,7 @@ void delete_login(const std::string &game, Account &a) {
         }
     }
     std::vector<std::string> users_of;   // the games that used it
-    for (const char *gm : {"u3", "u2"})
+    for (const char *gm : GAMES)
         if (key_of(gm) == a.key && lower(picked_user(g.settings, gm, a.key)) == lower(gone)) {
             users_of.push_back(gm);
             set_picked(s, gm, a.key, "");
@@ -1442,6 +1449,7 @@ std::string server_set_id(const std::string &game) {
 }
 std::wstring recent_path(const std::string &game) {
     const std::wstring id = wide(server_set_id(game));
+    if (game == "tlou") return g_user_dir + L"\\tlou-recent-players.txt";
     if (game == "u2") return g_user_dir + (id.empty() ? L"\\u2-recent-players.txt" : L"\\u2mp\\servers\\" + id + L"\\u2-recent-players.txt");
     return g_user_dir + (id.empty() ? L"\\data\\u3-recent-players.txt" : L"\\data\\servers\\" + id + L"\\u3-recent-players.txt");
 }
@@ -1482,9 +1490,7 @@ Value recent_box(const std::string &game, const Account &a) {
     if (const Value *e = current_login(a)) skip.push_back(lower(text_of(e->get("user"))));
     struct Row { std::string time, name, game; };
     std::vector<Row> rows;
-    std::vector<std::string> games{game};
-    games.push_back(other_game(game));
-    for (const std::string &gm : games)
+    for (const std::string gm : GAMES)
         for (auto &e : recent_players::read(recent_path(gm))) rows.push_back({e.time, e.name, gm});
     std::stable_sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return x.time > y.time; });
     int shown = 0;
@@ -1509,6 +1515,8 @@ Value recent_box(const std::string &game, const Account &a) {
 std::string intro_text(const std::string &game, const Account &a) {
     if (game == "u2")
         return "The launcher keeps you signed in, so your friends show here, and Uncharted 2 plays online through this sign-in.";
+    if (game == "tlou")
+        return "The launcher keeps you signed in, so your friends show here, and The Last of Us plays online through this sign-in.";
     if (a.is_default)
         return "The launcher keeps you signed in, so your friends show here, and Uncharted 3 signs in with this account by itself.";
     return "The launcher keeps you signed in, so your friends show here, and Uncharted 3 plays online through this sign-in.";
@@ -1516,7 +1524,10 @@ std::string intro_text(const std::string &game, const Account &a) {
 
 // which server this page's game plays on, and whether the other game shares its account
 std::string where_text(const std::string &game) {
-    const std::string other = game_name(other_game(game));
+    if (game == "tlou")
+        return in_use_by_uncharted(acct(game)) ? "The Last of Us uses the same account as Uncharted: one sign-in and one friends list for all."
+                                               : "The Last of Us uses its own account.";
+    const std::string other = game_name(game == "u2" ? "u3" : "u2");
     return std::string(game_name(game)) + " plays on " RELOADED_NAME ". " + other +
            (same_account() ? " plays there too, with the same account: one sign-in and one friends list for both."
                            : " plays there too, with its own account.");
@@ -1533,7 +1544,8 @@ Value page(const std::string &game_in) {
     // 1. the status: what the launcher does, the DNS and account lines, and which server this game is on
     Value about = array();
     about.items.push_back(packed(label("online:intro", intro_text(game, a), MUTED, FIELD, 9, false), "top", "x", false));
-    about.items.push_back(status_line("dns", "Community DNS", db.state, db.text));
+    if (game != "tlou")   // its servers' work is done in the launcher's runtime: no DNS
+        about.items.push_back(status_line("dns", "Community DNS", db.state, db.text));
     about.items.push_back(status_line("account", "RPCN account", a.acc_state, a.acc_text));
     about.items.push_back(packed(label("online:where", where_text(game), MUTED, FIELD, 9, false), "top", "x", false));
     Value banner_items = array();
@@ -1548,7 +1560,7 @@ Value page(const std::string &game_in) {
         for (auto &u : users) opts.push_back({u, lower(u) == lower(def) ? u + "  (default)" : u});
         frame.items.push_back(packed(control_row("account", "RPCN account",
                                                  "The account " + std::string(game_name(game)) + " signs in with; the other "
-                                                 "game keeps its own. A game that never picked one uses the default. Logins are "
+                                                 "games keep their own. A game that never picked one uses the default. Logins are "
                                                  "stored encrypted for your Windows user.",
                                                  dropdown("online:account", a.current, opts)), "top", "x", false));
         std::vector<Value> b;
@@ -1695,6 +1707,11 @@ Value tick(const Value &host) {
                 g.auto_start_at = 0;
                 auto_start();
             }
+            // The Last of Us may have an account of its own: signed in once it is the chosen game
+            if (!g.auto_start_at && !g.tlou_started && chosen_game == "tlou") {
+                g.tlou_started = true;
+                auto_connect(acct("tlou"));
+            }
             if (now >= g.next_watch) {
                 g.next_watch = now + 1000;
                 watch_game();
@@ -1801,20 +1818,21 @@ Value handoff(const std::string &game_in, const Value &host) {
         char relay_buf[64] = {};
         std::string relay;
         if (live && !g.lingering) auto_connect(a);   // not signed in yet (--play starts the game at once): start now
-        if (game == "u2") {
-            unset.items = {Value::text(U2_RELAY_VAR), Value::text("UNCHARTED_U2MP_NPID"), Value::text(U2_HOST_VAR),
+        if (game != "u3") {
+            const char *const relay_var = game == "tlou" ? TLOU_RELAY_VAR : U2_RELAY_VAR;
+            unset.items = {Value::text(relay_var), Value::text("UNCHARTED_U2MP_NPID"), Value::text(U2_HOST_VAR),
                            Value::text(U2_RECENT_VAR)};
             if (live && u3o_relay_open(a.client, relay_buf, sizeof relay_buf, true) > 0) relay = relay_buf;
             SecureZeroMemory(relay_buf, sizeof relay_buf);
             if (!relay.empty()) {
-                set.set(U2_RELAY_VAR, Value::text(relay));
+                set.set(relay_var, Value::text(relay));
                 if (valid_name(a.me)) set.set("UNCHARTED_U2MP_NAME", Value::text(a.me));
                 const Value *e = current_login(a);
                 const std::string user = e ? text_of(e->get("user")) : "";
                 if (valid_name(user)) set.set("UNCHARTED_U2MP_NPID", Value::text(user));   // the NpId others see
                 // the server the launcher is signed in to: the game's link pings its UDP address server
                 set.set(U2_HOST_VAR, Value::text(a.host));
-                set.set(U2_RECENT_VAR, Value::text(narrow(recent_path("u2"))));   // where it notes the players met
+                set.set(U2_RECENT_VAR, Value::text(narrow(recent_path(game))));   // where it notes the players met
                 a.handed_off = true;
                 a.shared = true;
             }

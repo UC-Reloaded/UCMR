@@ -3306,7 +3306,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     if (account.compare(0, 13, "Signed in as ") == 0) account = account.substr(13);
     std::vector<Value> strip;
     if (!narrow) {
-        strip.push_back(tile("dns", "COMMUNITY DNS", text_in("online:status:dns"), dot_color("dns"), ""));
+        const std::string dns = text_in("online:status:dns");   // The Last of Us needs none
+        if (!dns.empty()) strip.push_back(tile("dns", "COMMUNITY DNS", dns, dot_color("dns"), ""));
         strip.push_back(tile("server", "RPCN SERVER", server.empty() ? "RPCN" : server, "", ""));
         strip.push_back(tile("account", "RPCN ACCOUNT", account, dot_color("account"), "online:row:account"));
     }
@@ -3381,7 +3382,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
             if (!body[k].empty()) out.push_back(card(k));
         return out;
     }
-    out.push_back(grid(p + "rpcn_strip", std::move(strip), {1.0, 1.0, 1.0}));
+    const std::vector<double> columns(strip.size(), 1.0);
+    out.push_back(grid(p + "rpcn_strip", std::move(strip), columns));
     if (const std::string intro = first_sentence(text_in("online:intro")); !intro.empty())
         out.push_back(label(p + "rpcn_intro", intro, DIM, CARD, 9));
     // two columns of cards, each as tall as its own content: the account on the left, the friends and the recent
@@ -3458,9 +3460,9 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, const s
         picks.items.push_back(std::move(g));
     };
     {
-        const Value *s = node("online:status:dns");
-        pick("dns", "DNS", "",
-             label(p + "pick_none:dns", s ? str_or(s->get("text"), "") : "", MUTED, CARD, 9));
+        if (const Value *s = node("online:status:dns"))
+            pick("dns", "DNS", "",
+                 label(p + "pick_none:dns", str_or(s->get("text"), ""), MUTED, CARD, 9));
     }
     std::string server = "RPCN";   // from "ACCOUNT ON <server>"
     if (const Value *t = node("online:account_title"))
@@ -3551,12 +3553,13 @@ struct MpSection { const char *key, *title; };
 const MpSection MP_SECTIONS[] = {{"import", "Import"}, {"account", "Account"}, {"crossplay", "Crossplay"}, {"storage", "Storage"}};
 
 // the open one (launcher.json mp_section, for both games): until the player picks one, the import while multiplayer is
-// not set up, else the account
+// not set up, else the account (The Last of Us has no import, so only the account and the packages)
+bool mp_has(const State &state, const std::string &key) { return !is_tlou(state) || (key != "import" && key != "storage"); }
 std::string mp_section(const State &state) {
     const std::string chosen = config_set(state, "mp_section");
     for (auto &s : MP_SECTIONS)
-        if (chosen == s.key) return chosen;
-    return config_set(state, "mp_setup") == "done" ? "account" : "import";
+        if (chosen == s.key && mp_has(state, chosen)) return chosen;
+    return is_tlou(state) || config_set(state, "mp_setup") == "done" ? "account" : "import";
 }
 
 // The page: the list of sections, then the open one, full width
@@ -3565,6 +3568,7 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
     const std::string open = mp_section(state);
     Value list = array();
     for (auto &s : MP_SECTIONS) {
+        if (!mp_has(state, s.key)) continue;
         Value e = Value::object();
         e.set("id", Value::text(p + "section:" + s.key));
         e.set("icon", Value::text(s.key));
@@ -3807,12 +3811,28 @@ Value page_u2mp(const State &state) {
 }
 
 // Every button runs the launcher's own action (its dialogs, the import process); the switch too (it asks first).
+// The Last of Us: Factions is part of the game, so there is nothing to import; its players come together through RPCN
+Value page_tlou_mp(const State &state) {
+    const std::string p = "native:tlou_mp:";
+    Value page = mp_layout(state, p, "The Last of Us", array(), {}, array());
+    if (mp_section(state) == "account") {
+        Value rows = array();
+        rows.items.push_back(label(p + "about", "In the game: MULTIPLAYER. A public match starts with six players or more, as on the console. "
+                                                "With update 1.11, Factions also asks for the free map DLC (SETUP, step 4).",
+                                   MUTED, CARD, 10));
+        Value about = section(p + "box:about", "Factions", std::move(rows));
+        about.set("column", Value::text("wide"));
+        page.items.push_back(std::move(about));
+    }
+    return page;
+}
+
 bool act_mp(const State &state, const char *page, const std::vector<std::string> &buttons, const std::string &id, const std::string &kind,
             const Value &value, Changes &changes) {
     const std::string p = std::string("native:") + page + ":";
     if (id.compare(0, p.size(), p) != 0) return false;
     const std::string key = id.substr(p.size());
-    const std::string prefix = page == std::string("u3mp") ? "u3mp_" : "u2mp_";
+    const std::string prefix = page == std::string("tlou_mp") ? "tlou_" : page == std::string("u3mp") ? "u3mp_" : "u2mp_";
     if (kind == "button" && key.compare(0, 8, "section:") == 0) {   // the tab's own side bar (mp_layout)
         for (auto &s : MP_SECTIONS)
             if (key.compare(8, std::string::npos, s.key) == 0) {
@@ -3822,7 +3842,7 @@ bool act_mp(const State &state, const char *page, const std::vector<std::string>
         return false;
     }
     if (act_pkg(key, kind, value, changes)) return true;   // the console package makers (crossplay_section)
-    if (kind == "button" && act_mp_wizard(state, page, page == std::string("u3mp") ? u3_steps() : u2_steps(), key, changes))
+    if (kind == "button" && page != std::string("tlou_mp") && act_mp_wizard(state, page, page == std::string("u3mp") ? u3_steps() : u2_steps(), key, changes))
         return true;
     if (kind == "button" && std::find(buttons.begin(), buttons.end(), key) != buttons.end()) {
         std::string name = prefix + key;
@@ -3997,7 +4017,7 @@ Value page_overview(const State &state) {
     // MULTIPLAYER (right): both imports as marks on one line, then the RPCN part (account, server, friends)
     const std::string mp_setup = str_or(o.get("mp_setup"), "");
     std::vector<Value> mp, recent;   // recent: the recently played players (their own box on the left)
-    if (mp_setup != "done" && mp_setup != "wanted") {
+    if (!is_tlou(state) && mp_setup != "done" && mp_setup != "wanted") {
         mp.push_back(label(p + "mp_off", "Not set up. Set it up to play Uncharted 2 and 3 online with friends.", MUTED, CARD, 10));
         Value b = array();
         b.items.push_back(packed(button(p + "mp_start", "Set up multiplayer", "primary"), "left"));
@@ -4025,15 +4045,19 @@ Value page_overview(const State &state) {
             line.items.push_back(packed(std::move(t), "left"));
             marks.items.push_back(box(p + "imp_line:" + key, "h", std::move(line)));
         };
-        mark("u2", ready("u2"), "Uncharted 2");
-        mark("u3", ready("u3"), "Uncharted 3");
-        mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "DNS");
+        if (is_tlou(state)) {   // nothing to import, no DNS
+            mark("tlou", o.get("tlou") && o.get("tlou")->truthy() ? "ok" : "todo", "Installed");
+        } else {
+            mark("u2", ready("u2"), "Uncharted 2");
+            mark("u3", ready("u3"), "Uncharted 3");
+            mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "DNS");
+        }
         Value imports = box(p + "imports", "v", std::move(marks));
         // the online library's part: the DNS / server / account pickers, friends, recent players
         if (state.online_page.kind == Value::Array && !state.online_page.items.empty()) {
             for (auto &sec : state.online_page.items) {
                 Value pickers;
-                std::vector<Value> rest = rpcn_overview(p, sec, online_game == "u2" ? "multiplayer" : "u3mp", recent, pickers);
+                std::vector<Value> rest = rpcn_overview(p, sec, online_game == "tlou" ? "tlou_mp" : online_game == "u2" ? "multiplayer" : "u3mp", recent, pickers);
                 std::vector<Value> top;
                 top.push_back(std::move(imports));
                 top.push_back(std::move(pickers));
@@ -4163,19 +4187,19 @@ Value compact_page(Value page) {
 // they came from (GAME's speakers, the Multiplayer tabs' voice chat), so a click still goes to that page's code.
 Value page_audio(const State &state) {
     // one box of plain setting rows (one-line descriptions): the speakers, then the selected game's voice chat
-    // (Uncharted 2 or 3: each keeps its own settings; Uncharted 1 has no multiplayer, so no voice chat)
+    // (Uncharted 2, 3 or The Last of Us: each keeps its own settings; Uncharted 1 has no multiplayer, so no voice chat)
     const std::string game = config_str(state, "game", "u1");
     std::vector<Value> rows;
     rows.push_back(row("native:advanced:row:speakers", "Speakers",
                        "Stereo, 5.1 or 7.1; Auto follows the system's speaker setup.",
                        choice("native:advanced:speakers", Value::text(config_str(state, "speakers", "auto")), SPEAKERS, "auto")));
-    if (game == "u2" || game == "u3") {
-        const bool u3 = game == "u3";
-        rows.push_back(label("native:audio:voice_head", u3 ? "VOICE CHAT · UNCHARTED 3" : "VOICE CHAT · UNCHARTED 2",
+    if (game != "u1") {
+        const bool u3 = game == "u3", tlou = game == "tlou";
+        rows.push_back(label("native:audio:voice_head", tlou ? "VOICE CHAT · THE LAST OF US" : u3 ? "VOICE CHAT · UNCHARTED 3" : "VOICE CHAT · UNCHARTED 2",
                              MUTED, CARD, 8));
-        for (auto &r : voice_rows(state, u3 ? "native:u3mp:" : "native:multiplayer:", u3 ? "u3mp_" : "u2mp_",
-                                  u3 ? "With the other PC players; Ctrl+M mutes your microphone."
-                                     : "With the other PC players; Ctrl+M mutes your microphone."))
+        for (auto &r : voice_rows(state, tlou ? "native:tlou_mp:" : u3 ? "native:u3mp:" : "native:multiplayer:",
+                                  tlou ? "tlou_" : u3 ? "u3mp_" : "u2mp_",
+                                  "With the other PC players; Ctrl+M mutes your microphone."))
             rows.push_back(short_hint(r));
     }
     Value page = array();
@@ -4375,6 +4399,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "controls") return give(json::dump(page_controls(state), false), out, cap);
     if (n == "u3mp") return give(json::dump(page_u3mp(state), false), out, cap);
     if (n == "multiplayer") return give(json::dump(page_u2mp(state), false), out, cap);
+    if (n == "tlou_mp") return give(json::dump(page_tlou_mp(state), false), out, cap);
     if (n == "graphics") return give(json::dump(page_graphics(state), false), out, cap);
     if (n == "game") return give(json::dump(page_game(state), false), out, cap);
     if (n == "experimental") return give(json::dump(compact_page(page_experimental(state)), false), out, cap);
@@ -4406,6 +4431,7 @@ UN_API int un_page_act(const char *name, const char *id, const char *kind, const
     else if (n == "controls") act_controls(state, i, k, value, changes);
     else if (n == "u3mp") act_mp(state, "u3mp", U3MP_BUTTONS, i, k, value, changes);
     else if (n == "multiplayer") act_mp(state, "multiplayer", U2MP_BUTTONS, i, k, value, changes);
+    else if (n == "tlou_mp") act_mp(state, "tlou_mp", {}, i, k, value, changes);
     else return 2;
     Value result = Value::object();
     result.set("config", std::move(changes.config));
