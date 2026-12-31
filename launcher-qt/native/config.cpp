@@ -499,12 +499,14 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
         for (const char *key : {"u3mp_setup_step", "multiplayer_setup_step"})
             if (const Value *step = config.get(key); step && step->kind == Value::Int)
                 config.set(key, Value::integer(step->i + 1));
+    // migration to 13: The Last of Us follows the launcher's multithreaded rendering too; it always ran with it, so on
+    if (version_of(config) < 13) games.get("tlou")->set("multithreaded", Value::boolean(true));
     // retired: the launcher plays on Reloaded's server only (reloaded_server.h, core.cpp server_dns), whatever a launcher
     // before stored here or an imported settings file says
     for (const char *key : {"u3mp_dns", "u2mp_dns"}) config.remove(key);
     config.remove("check_updates");   // retired: the launcher checks for a new version at every start
     for (auto &d : game_setting_defaults()) config.remove(d.first);
-    config.set("version", Value::integer(12));
+    config.set("version", Value::integer(13));
     // on Wine, store the game folder's Linux path as well, since a different prefix can map that folder to a
     // different drive letter
     const Value *folder = config.get("game_dir");
