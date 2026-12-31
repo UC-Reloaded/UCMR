@@ -3582,6 +3582,7 @@ bool title_of(const std::string &title_folder, const std::vector<std::string> &i
 std::string ps3_dir() { return join(g.data, "ps3"); }
 std::string ps3_keys_file() { return join(ps3_dir(), "keys.txt"); }
 std::string ps3_data(const std::string &game) {   // game: "u3" or "u2"; reads launcher.json, so the main thread only
+    if (game == "tlou") return join(parent_of(u3_data()), "TLOU Data");   // The Last of Us: the PS3 package maker only
     return join(parent_of(game == "u3" ? u3_data() : u2_dir()), game == "u3" ? "U3 Data" : "U2 Data");
 }
 std::string ps3_games(const std::string &game) { return join(ps3_data(game), "game"); }
@@ -3811,7 +3812,7 @@ std::set<std::string> &ps3pkg_patched() {
 // title), and the package is made from the player's own copy.
 std::string ps3pkg_release(const std::string &game) {
     const std::string id = ps3titles::key(text(g.config, ("ps3pkg_" + game + "_title").c_str()));
-    const auto ids = ps3updates::releases(ps3titles::package_ids(game == "u3"));
+    const auto ids = ps3updates::releases(ps3titles::package_ids(game));
     return std::find(ids.begin(), ids.end(), id) != ids.end() ? id : "";
 }
 
@@ -3848,7 +3849,7 @@ Ps3Plan ps3_plan(const std::string &game, bool package = false) {
             if (!text(&f).empty()) (u3_disc_folder(text(&f)) ? p.chosen : look_in).push_back(text(&f));
         p.chosen_elf = elf_named(g.config, "u3mp_ps3_elf");
         p.sizes = {known_builds::U3_PS3_119_ELF};
-    } else {
+    } else if (game != "tlou") {   // (which has no import: only a chosen release)
         std::string ps3 = text(g.config, "u2mp_ps3");
         if (ps3.empty()) ps3 = text(g.config, "u3mp_ps3_u2");
         if (!ps3.empty()) p.chosen.push_back(ps3);
@@ -3940,7 +3941,7 @@ bool title_elf(const std::string &t, const std::vector<std::string> &raps, const
     if (ps3::self_info(self, info) && info.npdrm && info.licence != 3) {   // a paid licence: its RAP
         const std::string rap = ps3_rap(info.content_id, raps);
         if (rap.empty()) {
-            error = "The RAP licence of your copy (" + info.content_id + ".rap) was not found. Put it next to your "
+            error = "The RAP licence of your copy (" + info.content_id + ".rap) was not found. Put it into " + join(ps3_dir(), "rap") + " or next to your "
                     "game folder, then try again.";
             return false;
         }
@@ -3986,8 +3987,8 @@ struct Ps3Prep {
     std::string status;
 };
 Ps3Prep &ps3_prep(const std::string &game) {
-    static Ps3Prep u3, u2;
-    return game == "u3" ? u3 : u2;
+    static Ps3Prep u3, u2, last;
+    return game == "u3" ? u3 : game == "tlou" ? last : u2;
 }
 bool ps3_preparing(const std::string &game) { return ps3_prep(game).busy; }
 std::string ps3_prep_status(const std::string &game) {
@@ -4913,10 +4914,11 @@ struct Ps3PkgRun : PkgRun {
     std::string unsigned_why;         // why this run's package is not signed; empty when it is
 };
 const char *const PS3PKG_INPUTS[] = {"out"};
-Ps3PkgRun ps3pkg_u2, ps3pkg_u3;
+Ps3PkgRun ps3pkg_u2, ps3pkg_u3, ps3pkg_tlou;
+const char *const PS3PKG_GAMES[] = {"u2", "u3", "tlou"};
 
-Ps3PkgRun &ps3pkg_of(const std::string &game) { return game == "u2" ? ps3pkg_u2 : ps3pkg_u3; }
-std::string ps3pkg_title(const std::string &game) { return game == "u2" ? "Uncharted 2" : "Uncharted 3"; }
+Ps3PkgRun &ps3pkg_of(const std::string &game) { return game == "u2" ? ps3pkg_u2 : game == "tlou" ? ps3pkg_tlou : ps3pkg_u3; }
+std::string ps3pkg_title(const std::string &game) { return game == "u2" ? "Uncharted 2" : game == "tlou" ? "The Last of Us" : "Uncharted 3"; }
 std::string ps3pkg_program() { return join(join(g.u3mp_dir, "ps3pkg"), port::program_name("ucmr_ps3pkg.exe")); }
 std::string ps3pkg_layer() { return join(join(g.u3mp_dir, "ps3pkg"), "ps3net.bin"); }
 std::string ps3pkg_chosen(const std::string &game, const char *input) { return text(g.config, ("ps3pkg_" + game + "_" + input).c_str()); }
@@ -4941,6 +4943,7 @@ bool ps3pkg_is_update(const std::string &folder) {
 }
 // the size of the decrypted EBOOT of an update version the import knows (known_builds.h); 0: another version
 uint64_t ps3pkg_elf_size(const std::string &game, const std::string &app_ver) {
+    if (game == "tlou") return 0;   // taken as it is: its update always comes from Sony, checked
     if (game == "u3") return app_ver == "01.19" ? known_builds::U3_PS3_119_ELF : 0;
     return app_ver == "01.10" ? known_builds::U2_PS3_110_ELF : app_ver == "01.09" ? known_builds::U2_PS3_109_ELF : 0;
 }
@@ -4994,7 +4997,7 @@ Ps3PkgInputs ps3pkg_inputs(const std::string &game, const Ps3Plan &plan) {
 }
 std::string ps3pkg_out(const std::string &game) {
     const std::string chosen = ps3pkg_chosen(game, "out");
-    return as_path(!chosen.empty() ? chosen : join(game == "u2" ? u2_dir() : u3_data(), "PS3 package"));
+    return as_path(!chosen.empty() ? chosen : join(game == "u2" ? u2_dir() : game == "tlou" ? ps3_data(game) : u3_data(), "PS3 package"));
 }
 // where the package goes, chosen or cleared
 void ps3pkg_input(const std::string &game, const std::string &key, bool choose) {
@@ -5107,6 +5110,8 @@ void ps3pkg_make(const std::string &game, bool given) {
     const std::string exe = ps3pkg_program();
     if (!is_file(exe) || !is_file(ps3pkg_layer())) return tell("info", "The PS3 package maker is not in this launcher package.");
     if (!given) ps3pkg_patched().clear();   // pressed by the player: every install is looked at again
+    if (game == "tlou" && ps3pkg_release(game).empty())   // there is no import whose copy could be used
+        return tell("info", "Choose your release under \"Your PS3 release\" first: the launcher makes the package from that release's update.");
     const Ps3Plan plan = ps3_plan(game, true);
     bool copy = false;   // a game folder that is there (one that is gone counts as none)
     for (const std::string &f : plan.chosen) copy = copy || exists(f);
@@ -5542,7 +5547,7 @@ void pkg_install_start(bool update, bool for_tlou = false, bool dlc = false) {
 void pkg_poll_all() {
     pkg_install_poll();
     pkg_poll(ps4pkg_run, "@PS4PKG ", " (build the update package from it with your PKG tool)", [](bool) {});
-    for (const char *game : {"u2", "u3"}) {
+    for (const char *game : PS3PKG_GAMES) {
         Ps3PkgRun &r = ps3pkg_of(game);
         const std::string done = r.unsigned_why.empty()
                                      ? " (install it over the game's update: on a PS3 with PS3HEN or custom firmware, or in RPCS3)"
@@ -5559,7 +5564,7 @@ Value pkg_model() {
     Value ps4 = Value::object();
     ps4.set("status", Value::text(ps4pkg_run.run.step));
     m.set("ps4", ps4);
-    for (const char *game : {"u2", "u3"}) {
+    for (const char *game : PS3PKG_GAMES) {
         const Ps3PkgRun &r = ps3pkg_of(game);
         Value p = Value::object();
         // while the import's preparation works for the maker (ps3_prepare): its line, e.g. the download from Sony
@@ -5606,9 +5611,10 @@ bool pkg_call(const std::string &name, const Value &v) {
             if (key == k && (what == "choose" || what == "clear")) ps4pkg_input(key, what == "choose");
         return true;
     }
-    if (name == "ps3pkg_u2" || name == "ps3pkg_u3") return ps3pkg_make(name.substr(7)), true;
-    if (name.compare(0, 10, "ps3pkg_u2_") == 0 || name.compare(0, 10, "ps3pkg_u3_") == 0) {
-        const std::string game = name.substr(7, 2), rest = name.substr(10);
+    for (const std::string game : PS3PKG_GAMES) {
+        if (name == "ps3pkg_" + game) return ps3pkg_make(game), true;
+        if (name.compare(0, 8 + game.size(), "ps3pkg_" + game + "_") != 0) continue;
+        const std::string rest = name.substr(8 + game.size());
         const size_t cut = rest.rfind('_');
         const std::string key = rest.substr(0, cut), what = cut == std::string::npos ? "" : rest.substr(cut + 1);
         for (const char *k : PS3PKG_INPUTS)
@@ -5620,7 +5626,7 @@ bool pkg_call(const std::string &name, const Value &v) {
 
 // the request files go with the launcher
 void pkg_close() {
-    for (Ps3PkgRun *r : {&ps3pkg_u2, &ps3pkg_u3}) ps3pkg_forget_request(*r);
+    for (Ps3PkgRun *r : {&ps3pkg_u2, &ps3pkg_u3, &ps3pkg_tlou}) ps3pkg_forget_request(*r);
     if (pkg_install.proc) kill_tree(process_id(pkg_install.proc));   // the same package and place again continue it
 }
 

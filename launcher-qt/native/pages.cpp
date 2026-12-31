@@ -2910,13 +2910,14 @@ const std::pair<const char *, const char *> PS3_EDITIONS[] = {
     {"BCUS98257", "Game of the Year"}, {"BCAS20142", "Game of the Year"}, {"NPUA80698", "Game of the Year"},
     {"BCUS90641", "Game of the Year"},
     {"BCJS70021", "the Best"}, {"BCJS75003", "the Best"},
+    {"NPUA80960", "digital"}, {"NPEA00435", "digital"}, {"NPJA00096", "digital"}, {"NPHA80243", "digital"},
 };
 // The releases of a game in the PS3 package maker's list, named by the game ID on the disc, its region and edition:
 // first "not chosen" (the player's own copy), then those with an update on Sony's server (ps3updates.h: their package
 // is made without a copy of the game), then the others, which are made from the player's own copy like "not chosen".
 Options ps3pkg_releases(const std::string &game) {
-    Options o = {{"", "Not chosen: my own copy"}};
-    const std::vector<std::string> ids = ps3titles::package_ids(game == "u3"), sony = ps3updates::releases(ids);
+    Options o = {{"", game == "tlou" ? "Not chosen" : "Not chosen: my own copy"}};
+    const std::vector<std::string> ids = ps3titles::package_ids(game), sony = ps3updates::releases(ids);
     for (int own = 0; own < 2; ++own)
         for (const std::string &id : ids) {
             if (id.size() != 9 || id == "NPUA70051") continue;   // a folder name of the import's list, the beta: no release
@@ -2938,8 +2939,13 @@ Options ps3pkg_releases(const std::string &game) {
 // none known MAKE asks for the copy. The launcher gets the rest by itself, as the import does (core.cpp ps3pkg_make).
 // The PS3 player's RPCN account, RPCN server and community DNS are set in the game itself (its R2 RPCN menu), not here.
 void ps3pkg_rows(const State &state, const std::string &p, const std::string &game, std::vector<Value> &rows) {
-    const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3";
+    const bool last = game == "tlou";   // The Last of Us: always from the chosen release's update
+    const std::string title = last ? "The Last of Us" : game == "u2" ? "Uncharted 2" : "Uncharted 3";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
+                       last ? "Makes a package of the PS3 game's update 1.11 that plays online through RPCN, so PS3 players can "
+                              "play with you: still untested on a PS3, and you need update 1.11 too. Choose your release below and "
+                              "press MAKE: the launcher downloads that release's update from Sony and makes the package from it."
+                            :
                        "Makes an update package of " + title + " for a PS3 (or RPCS3) that plays online through RPCN, so "
                        "PS3 players can play with you. Choose your release below and press MAKE: the launcher downloads "
                        "that release's update from Sony and makes the package from it, with no copy of the game. Without "
@@ -2952,9 +2958,9 @@ void ps3pkg_rows(const State &state, const std::string &p, const std::string &ga
     rows.push_back(row(p + "row:ps3pkg:" + game + ":title", "Your PS3 release",
                        // one sentence: the page shows a hint's first sentence only (short_hint)
                        "The game ID on your " + title + " disc and its case, or the game's folder name in RPCS3 (for example " +
-                           releases[1].second.substr(0, 10) + "): the launcher downloads that release's update from Sony and "
-                           "makes the package from it, and a release marked \"own copy\" has no update there, so its package "
-                           "is made from your own PS3 copy.",
+                           releases[1].second.substr(0, 10) + "): the launcher downloads that release's update from Sony and makes the package from it" +
+                           (last ? "." : ", and a release marked \"own copy\" has no update there, so its package "
+                           "is made from your own PS3 copy."),
                        dropdown(p + "ps3pkg:" + game + ":title", Value::text(release), releases)));
     const Value &m = pkg_of(state, "ps3_" + game);
     const std::string key = "ps3pkg:" + game + ":out", chosen = config_set(state, "ps3pkg_" + game + "_out");
@@ -2962,7 +2968,7 @@ void ps3pkg_rows(const State &state, const std::string &p, const std::string &ga
     inputs.push_back(row(p + "row:" + key, "Where the package goes", "The folder the .pkg file is written to.",
                          buttons_box(p, key, {{"choose", "Choose"}, {"clear", "Clear"}})));
     inputs.push_back(label(p + "line:" + key,
-                           !chosen.empty() ? chosen : str_or(m.get("out"), "") + "  (not chosen: the multiplayer data folder)", DIM, CARD,
+                           !chosen.empty() ? chosen : str_or(m.get("out"), "") + "  (not chosen: the " + (last ? "launcher's" : "multiplayer") + " data folder)", DIM, CARD,
                            9));
     rows.push_back(folded_group(p + "ps3pkg_" + game, "PS3 package: where it goes", std::move(inputs)));
     pkg_status(p, "ps3pkg_" + game, m, rows);
@@ -2986,7 +2992,7 @@ void ps4pkg_rows(const State &state, const std::string &p, std::vector<Value> &r
     pkg_status(p, "ps4pkg", pkg_of(state, "ps4"), rows);
 }
 
-// Crossplay: the console packages that let PS3 and PS4 players play with the PC players (game "u2" or "u3"). The PS4
+// Crossplay: the console packages that let PS3 and PS4 players play with the PC players (game "u2", "u3" or "tlou"). The PS4
 // update has Uncharted 3's multiplayer only.
 Value crossplay_section(const State &state, const std::string &p, const std::string &game) {
     std::vector<Value> rows;
@@ -3000,9 +3006,9 @@ Value crossplay_section(const State &state, const std::string &p, const std::str
 // "ps3pkg:<game>:out:choose" -> "ps3pkg_<game>_out_choose".
 bool act_pkg(const std::string &key, const std::string &kind, const Value &value, Changes &changes) {
     // "Your PS3 release" ("ps3pkg:<game>:title"): launcher.json "ps3pkg_<game>_title", one of the list's title ids
-    if (kind == "dropdown" && key.size() == 15 && key.compare(0, 7, "ps3pkg:") == 0 && key.compare(9, 6, ":title") == 0) {
-        const std::string game = key.substr(7, 2), v = text_of(value);
-        if ((game != "u2" && game != "u3") || !has_option(ps3pkg_releases(game), v)) return false;
+    if (kind == "dropdown" && key.size() > 13 && key.compare(0, 7, "ps3pkg:") == 0 && key.compare(key.size() - 6, 6, ":title") == 0) {
+        const std::string game = key.substr(7, key.size() - 13), v = text_of(value);
+        if ((game != "u2" && game != "u3" && game != "tlou") || !has_option(ps3pkg_releases(game), v)) return false;
         changes.config.set("ps3pkg_" + game + "_title", Value::text(v));
         return true;
     }
@@ -3014,7 +3020,7 @@ bool act_pkg(const std::string &key, const std::string &kind, const Value &value
     };
     if (kind == "button") {
         if (key == "crossplay:ps4" || key.compare(0, 7, "ps4pkg:") == 0) return call(key == "crossplay:ps4" ? "ps4pkg" : key);
-        if (key == "crossplay:ps3_u2" || key == "crossplay:ps3_u3") return call("ps3pkg_" + key.substr(14));
+        if (key == "crossplay:ps3_u2" || key == "crossplay:ps3_u3" || key == "crossplay:ps3_tlou") return call("ps3pkg_" + key.substr(14));
         if (key.compare(0, 7, "ps3pkg:") == 0) return call(key);
     }
     return false;
@@ -3553,8 +3559,8 @@ struct MpSection { const char *key, *title; };
 const MpSection MP_SECTIONS[] = {{"import", "Import"}, {"account", "Account"}, {"crossplay", "Crossplay"}, {"storage", "Storage"}};
 
 // the open one (launcher.json mp_section, for both games): until the player picks one, the import while multiplayer is
-// not set up, else the account (The Last of Us: the account only, there is nothing to import and no package maker yet)
-bool mp_has(const State &state, const std::string &key) { return !is_tlou(state) || key == "account"; }
+// not set up, else the account (The Last of Us: no import and no storage section, there is nothing to import)
+bool mp_has(const State &state, const std::string &key) { return !is_tlou(state) || key == "account" || key == "crossplay"; }
 std::string mp_section(const State &state) {
     const std::string chosen = config_set(state, "mp_section");
     for (auto &s : MP_SECTIONS)
@@ -3814,7 +3820,7 @@ Value page_u2mp(const State &state) {
 // The Last of Us: Factions is part of the game, so there is nothing to import; its players come together through RPCN
 Value page_tlou_mp(const State &state) {
     const std::string p = "native:tlou_mp:";
-    Value page = mp_layout(state, p, "The Last of Us", array(), {}, array());
+    Value page = mp_layout(state, p, "The Last of Us", array(), {}, crossplay_section(state, p, "tlou"));
     if (mp_section(state) == "account") {
         Value rows = array();
         rows.items.push_back(label(p + "about", "In the game: MULTIPLAYER. A public match starts with six players or more, as on the console. "
