@@ -133,6 +133,7 @@ const char *runtime_tlou_symbol(const char *nid); /* names of the functions only
 uintptr_t runtime_tlou_resolve(const char *name); /* and those functions; 0 in another game */
 void runtime_tlou_online_install(const unsigned char *image, uint64_t size);
 uintptr_t runtime_tlou_online_resolve(const char *name); /* its network calls once signed in to RPCN; asked first */
+uintptr_t runtime_tlou_voice_resolve(const char *name);  /* the voice library its voice chat uses, in the same case */
 /* The game's own segments (address, size, ELF flags), for the functions that describe loaded modules. */
 void runtime_set_main_segments(const uint64_t (*segments)[3], uint32_t count);
 const char *runtime_file_user_dir(void);

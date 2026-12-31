@@ -48,6 +48,7 @@ int32_t peer_connection(const std::string &npid);                    /* 0: none 
 int32_t peer_activate(const std::string &npid);
 bool peer_terminate(int32_t connection);
 bool peer_status(int32_t connection, std::string &npid, int32_t &status, uint32_t &address, uint32_t &rtt_us);
+bool peers_linked();                                                 /* to at least one other player */
 bool next_signal(SignalEvent &event);
 uint32_t peer_address(const std::string &npid);                      /* a private one, host order: the game's name for it */
 std::string peer_at(uint32_t address);                               /* "": nobody */

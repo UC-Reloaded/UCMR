@@ -787,6 +787,7 @@ void runtime_tlou_online_install(const unsigned char *image, uint64_t size) {
 uintptr_t runtime_tlou_online_resolve(const char *name) {
     if (!online_enabled()) return 0;
     const uintptr_t found = RUNTIME_LOOKUP(exports, name);
+    if (!found) return runtime_tlou_voice_resolve(name);
     if (found == reinterpret_cast<uintptr_t>(close_any)) close_file = reinterpret_cast<Close>(runtime_file_resolve(name));
     return found;
 }

@@ -688,6 +688,9 @@ bool peer_status(int32_t connection, std::string &npid, int32_t &status, uint32_
     }
     return false;
 }
+bool peers_linked() {
+    return std::any_of(peers.begin(), peers.end(), [](const auto &peer) { return peer.second.state == U2O_PEER_ACTIVE; });
+}
 bool next_signal(SignalEvent &event) {
     if (signals.empty()) return false;
     event = signals.front();
