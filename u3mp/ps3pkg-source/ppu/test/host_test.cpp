@@ -1602,6 +1602,32 @@ static void names() {
     CHECK(hook(0x6db6e8cd, {(uint64_t)s}) == 0 && hook(0x6db6e8cd, {(uint64_t)s}) == -1 && errno_now() == 9);
 }
 
+// the socket calls that need no server's answer
+static void calls() {
+    const int64_t s = open_to(80);
+    const uint32_t v = rt_host::galloc(4), len = rt_host::galloc(4), addr = rt_host::galloc(16);
+    const auto option = [&](uint32_t opt) {
+        rt::put_be32(G(len), 4);
+        CHECK(hook(0x5a045bd1, {(uint64_t)s, 0xffff, opt, v, len}) == 0);
+        return rt::get_be32(G(v));
+    };
+    CHECK(option(0x1008) == 1 && option(0x1100) == 1 && option(0x1007) == 0);   // type, not blocking, no error
+    rt::put_be32(G(len), 16);
+    CHECK(hook(0xf9ec2db6, {(uint64_t)s, addr, len}) == 0 && rt::get_be32(G(addr + 4)) == SERVER && rt::get_be16(G(addr + 2)) == 80);
+    CHECK(hook(0x13efe7f5, {(uint64_t)s, addr, len}) == 0 && G(addr)[1] == 2);
+    CHECK(hook(0xa50777c6, {(uint64_t)s, 2}) == 0);
+    CHECK(hook(0x6db6e8cd, {(uint64_t)s}) == 0);
+    const int64_t n = hook(0x9c056962, {2, 1, 0});   // one that waits for others: nobody comes
+    rt::put_be32(G(v), 1);
+    CHECK(hook(0xf9ec2db6, {(uint64_t)n, addr, len}) == -1 && errno_now() == 57);
+    CHECK(hook(0x88f03575, {(uint64_t)n, 0xffff, 0x1100, v, 4}) == 0);
+    CHECK(hook(0xb0a59804, {(uint64_t)n, address(0, 1000), 16}) == 0 && hook(0x28e208bb, {(uint64_t)n, 4}) == 0);
+    CHECK(hook(0xc94f6939, {(uint64_t)n, addr, len}) == -1 && errno_now() == 35);
+    CHECK(hook(0x6db6e8cd, {(uint64_t)n}) == 0);
+    CHECK(!rt_host::orig_calls(0xb0a59804) && !rt_host::orig_calls(0x28e208bb) && !rt_host::orig_calls(0xc94f6939) &&
+          !rt_host::orig_calls(0x5a045bd1) && !rt_host::orig_calls(0x13efe7f5) && !rt_host::orig_calls(0xa50777c6));
+}
+
 static std::string text(const Bin &b) { return std::string(b.begin(), b.end()); }
 static void web(const std::string &usrdir) {
     const int64_t refused = hook(0x9c056962, {2, 1, 0});
@@ -1891,6 +1917,7 @@ static void run(const std::string &usrdir) {
     sig::init();
     const size_t before = rt_host::heap_in_use();
     printf("names\n");         names();
+    printf("socket calls\n");  calls();
     printf("web servers\n");   web(usrdir);
     printf("services\n");      services();
     printf("matchmaking\n");   sessions();

@@ -3941,7 +3941,7 @@ bool title_elf(const std::string &t, const std::vector<std::string> &raps, const
     if (ps3::self_info(self, info) && info.npdrm && info.licence != 3) {   // a paid licence: its RAP
         const std::string rap = ps3_rap(info.content_id, raps);
         if (rap.empty()) {
-            error = "The RAP licence of your copy (" + info.content_id + ".rap) was not found. Put it into " + join(ps3_dir(), "rap") + " or next to your "
+            error = "The RAP licence of your copy (" + info.content_id + ".rap) was not found. Put it next to your "
                     "game folder, then try again.";
             return false;
         }
