@@ -3553,8 +3553,8 @@ struct MpSection { const char *key, *title; };
 const MpSection MP_SECTIONS[] = {{"import", "Import"}, {"account", "Account"}, {"crossplay", "Crossplay"}, {"storage", "Storage"}};
 
 // the open one (launcher.json mp_section, for both games): until the player picks one, the import while multiplayer is
-// not set up, else the account (The Last of Us has no import, so only the account and the packages)
-bool mp_has(const State &state, const std::string &key) { return !is_tlou(state) || (key != "import" && key != "storage"); }
+// not set up, else the account (The Last of Us: the account only, there is nothing to import and no package maker yet)
+bool mp_has(const State &state, const std::string &key) { return !is_tlou(state) || key == "account"; }
 std::string mp_section(const State &state) {
     const std::string chosen = config_set(state, "mp_section");
     for (auto &s : MP_SECTIONS)
