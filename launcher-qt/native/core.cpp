@@ -5595,7 +5595,7 @@ void call(const std::string &name, const Value *value) {
     } else if (name == "show_tab") show_tab(text(&v), true);
     else if (name == "play_game") {   // OVERVIEW's Play on a game's campaign
         select_game(text(&v), true);
-        if (!g.playing) play();
+        if (!g.playing && setup_complete()) play();   // else SETUP shows what is missing
     }
     // the Multiplayer tabs
     else if (name == "u3mp_ps3_u3_add")
