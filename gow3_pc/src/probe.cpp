@@ -1587,6 +1587,14 @@ static int probe_main(int argc, char **argv) {
         runtime_set_main_tls(image+main_tls[0],main_tls[1],main_tls[2],main_tls[3]);
         runtime_thread_attach_main();
         runtime_set_procparam(image+procparam);
+        uint64_t main_segments[4][3]; /* the game's own segments come before those of its modules */
+        uint32_t main_segment_count=0;
+        for (uint64_t i=0;i<ns && main_segment_count<4;++i) {
+            if (module_count && segments[i].address>=modules[0].base) continue;
+            uint64_t *to=main_segments[main_segment_count++];
+            to[0]=(uint64_t)(uintptr_t)(image+segments[i].address); to[1]=segments[i].size; to[2]=segments[i].flags;
+        }
+        runtime_set_main_segments(main_segments,main_segment_count);
         /* Dependencies start in link order (libc first), as the PS4 dynamic linker does. */
         for (uint64_t m=0;m<module_count;++m) {
             printf("Starting linked module %" PRIu64 " at image offset 0x%" PRIx64 "; native bindings=%" PRIu64 "\n",m,modules[m].init,nb);
