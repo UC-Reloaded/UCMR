@@ -489,6 +489,9 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
     if (version_of(config) < 8) games.get("u3")->set("multithreaded", Value::boolean(true));
     // migration to 9: the same for Drake's Fortune, now that its weapons no longer flicker with it (GitHub #23); once
     if (version_of(config) < 9) games.get("u1")->set("multithreaded", Value::boolean(true));
+    // migration to 13: The Last of Us follows the launcher's multithreaded rendering too; it always ran with it, so on.
+    // Before the next step: that one removes a setting, and `games` is no longer valid after it
+    if (version_of(config) < 13) games.get("tlou")->set("multithreaded", Value::boolean(true));
     // migration to 10: "Lower video memory use" starts again from Auto (on for dedicated graphics cards with 4.5 GB or
     // less: they went over their memory with the full reserves and lost half their frame rate); the choice stored
     // before, "off" for nearly everyone, would keep it off. Once: a choice made since stays
@@ -499,8 +502,6 @@ Value read_config(const fs::path &config_file, const fs::path &prefix_file, cons
         for (const char *key : {"u3mp_setup_step", "multiplayer_setup_step"})
             if (const Value *step = config.get(key); step && step->kind == Value::Int)
                 config.set(key, Value::integer(step->i + 1));
-    // migration to 13: The Last of Us follows the launcher's multithreaded rendering too; it always ran with it, so on
-    if (version_of(config) < 13) games.get("tlou")->set("multithreaded", Value::boolean(true));
     // retired: the launcher plays on Reloaded's server only (reloaded_server.h, core.cpp server_dns), whatever a launcher
     // before stored here or an imported settings file says
     for (const char *key : {"u3mp_dns", "u2mp_dns"}) config.remove(key);

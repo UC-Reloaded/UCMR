@@ -140,6 +140,7 @@ Value play_env(const Value &config, const std::wstring &user_dir) {
     remove("GOW3_VBLANK_HZ");
     const Value *games = config.get("games");
     for (const char *key : {"u1", "u2", "u3", "tlou"}) {
+        if (!std::strcmp(key, "tlou") && !(games && games->get(key))) continue;   // only the Collection's three are required
         const Value *settings = games ? games->get(key) : nullptr;
         if (!settings) throw std::string("KeyError: '") + key + "'";
         std::string upper = key;
