@@ -76,7 +76,8 @@ encrypted.
 The Last of Us Remastered's list (401-449, its trophy id plus 400) is in its own entry of `recomplauncher.json`, because
 in a release with several games each game's `achievements` belong to its entry. Its platinum is left out too. "No Matter
 What - Easy" is the `win`; the Left Behind, Factions map and Grounded trophies are `bonus`. An id must never change once
-released.
+released. A list in that file is unlocked by event names, so the runtime reports these trophies as `event` messages
+(`tlou_401` ...), not as `native` ones.
 
 The list says `"console": "ps3"`: the hub takes no `ps4` (PS3 trophy lists have the same form), and the runtime says
 the same in its hello.

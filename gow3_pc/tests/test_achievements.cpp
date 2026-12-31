@@ -134,7 +134,7 @@ int main() {
         "{\"t\":\"native\",\"id\":101,\"earlier\":true}",
         "{\"t\":\"native\",\"id\":105,\"earlier\":true}",
         "{\"t\":\"native\",\"id\":302,\"earlier\":true}",
-        "{\"t\":\"native\",\"id\":403,\"earlier\":true}",
+        "{\"t\":\"event\",\"name\":\"tlou_403\",\"frame\":0,\"earlier\":true}",
         "{\"t\":\"native\",\"id\":209}",
     };
     for (const std::string &want : expected) {
@@ -157,7 +157,7 @@ int main() {
     runtime_achievements_trophy(0, 13);   // The Last of Us' own list
     const std::string last = launcher.line();
     std::printf("got: %s\n", last.c_str());
-    assert(last == "{\"t\":\"native\",\"id\":413}");
+    assert(last == "{\"t\":\"event\",\"name\":\"tlou_413\",\"frame\":0}");
     tlou = 0;
 
     // the launcher goes away: the next trophy finds the channel closed, and the popups come back

@@ -3,12 +3,15 @@
 // RecompLauncher starts the release with RL_SESSION set to a channel for that one start (a named pipe on Windows, a
 // Unix socket on Linux and macOS); our launcher passes it on to the game. When it is set, the runtime connects once,
 // says hello, waits briefly for the launcher's "quiet" (the launcher then shows the toast instead of our popup), and
-// reports every trophy as a "native" message, one JSON object per line (format 1 of the channel). Trophies already
+// reports every trophy as a message, one JSON object per line (format 1 of the channel). Trophies already
 // earned go first, marked "earlier"; each one earned afterwards follows as it happens.
 //
 // A trophy's achievement id is the game's list number times 100 plus the trophy id: Uncharted 1 is 101-153, Uncharted 2
 // 201-252, Uncharted 3 301-358, The Last of Us Remastered (whose own list is number 0) 401-449. The platinum
 // (trophy 0) is never sent: finishing the list counts as Mastered.
+//
+// The message follows the list the hub has: the Collection's list is hosted there as the game's own trophies ("native", by
+// id); The Last of Us' list ships in recomplauncher.json, and such a list is unlocked by event names ("tlou_401").
 //
 // Without RL_SESSION nothing happens; a channel that fails or closes is dropped, and the game goes on as before.
 #include "runtime.h"
@@ -127,9 +130,13 @@ constexpr int LAST = 4;   // The Last of Us Remastered: its list 0
 
 int achievement_id(int list, int id) { return list * 100 + id; }
 
-std::string native_line(int achievement, bool earlier) {
-    char text[64];
-    std::snprintf(text, sizeof(text), "{\"t\":\"native\",\"id\":%d%s}\n", achievement, earlier ? ",\"earlier\":true" : "");
+std::string trophy_line(int achievement, bool earlier) {
+    char text[96];
+    const char *had = earlier ? ",\"earlier\":true" : "";
+    if (achievement > LAST * 100)
+        std::snprintf(text, sizeof(text), "{\"t\":\"event\",\"name\":\"tlou_%d\",\"frame\":0%s}\n", achievement, had);
+    else
+        std::snprintf(text, sizeof(text), "{\"t\":\"native\",\"id\":%d%s}\n", achievement, had);
     return text;
 }
 
@@ -192,8 +199,8 @@ void connect_session(std::string name) {
     std::string lines;
     const std::set<int> fresh(waiting.begin(), waiting.end());
     for (int a : saved_trophies())
-        if (!fresh.count(a)) lines += native_line(a, true);
-    for (int a : waiting) lines += native_line(a, false);
+        if (!fresh.count(a)) lines += trophy_line(a, true);
+    for (int a : waiting) lines += trophy_line(a, false);
     waiting.clear();
     if (!channel_write(channel, lines)) {
         drop_channel();
@@ -223,7 +230,7 @@ void runtime_achievements_trophy(int list, int id) {
     const int achievement = achievement_id(list, id);
     std::lock_guard<std::mutex> guard(lock);
     if (connected) {
-        if (!channel_write(channel, native_line(achievement, false))) drop_channel();
+        if (!channel_write(channel, trophy_line(achievement, false))) drop_channel();
     } else if (started && !ended && std::getenv("RL_SESSION")) {
         waiting.push_back(achievement);
     }
