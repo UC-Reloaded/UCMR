@@ -268,7 +268,7 @@ static const struct { const char *nid, *symbol; } import_names[]={
 const char *runtime_symbol(const char *nid) {
     for (size_t i=0;i<sizeof(import_names)/sizeof(*import_names);++i)
         if (!strcmp(nid,import_names[i].nid)) return import_names[i].symbol;
-    return NULL;
+    return runtime_is_tlou() ? runtime_tlou_symbol(nid) : NULL;
 }
 /* Same symbol name means same contract whether imported from libkernel or
  * libScePosix, so newer modules resolve by name through runtime_symbol. */

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -73,6 +74,18 @@ ABI int32_t find_symbol(int32_t handle, const char *symbol, void **address) {
     if (address) *address = nullptr;
     return kernel_error(kNoProcess);
 }
+
+ABI int32_t no_module_info() { return kernel_error(kNoProcess); }
+/* libc's heap asks where to note its allocations: a mask that is off and a table that stays empty. */
+ABI void heap_trace_info(uint8_t *info) {
+    static uint64_t mask, table[64];
+    if (!info) return;
+    uint64_t *const at[] = {&mask, table};
+    std::memset(info + 8, 0, 8);
+    std::memcpy(info + 16, at, sizeof(at));
+}
+ABI uint64_t swap64(uint64_t value) { return __builtin_bswap64(value); }
+ABI int32_t no_disc_map() { return code(0x81100004); }
 
 /* ---- sockets: there are none, as in runtime_services.cpp ---- */
 ABI int32_t bad_socket() { *runtime_errno() = kBadDescriptor; return -1; }
@@ -265,6 +278,12 @@ const RuntimeExport exports[] = {
     {"sceImeUpdate", ok}, {"sceImeKeyboardOpen", keyboard_open}, {"sceImeKeyboardClose", ok},
     {"sceImeKeyboardGetResourceId", keyboard_ids},
     {"sceRemoteplayGetConnectionStatus", remote_play_status}, {"sceRemoteplayTerminate", ok},
+    {"sceKernelIsNeoMode", ok}, {"sceKernelInternalMemoryGetModuleSegmentInfo", no_module_info},
+    {"sceKernelGetModuleInfoForUnwind", no_module_info}, {"sceLibcHeapGetTraceInfo", heap_trace_info},
+    {"sceNetHtonll", swap64}, {"sceNetNtohll", swap64}, {"sceNpGetAccountIdA", signed_out},
+    {"sceNpWebApiCreateExtdPushEventFilter", signed_out}, {"sceNpWebApiRegisterExtdPushEventCallback", signed_out},
+    {"sceNpWebApiDeleteExtdPushEventFilter", ok}, {"sceNpWebApiUnregisterExtdPushEventCallback", ok},
+    {"sceNpWebApiSendRequest2", signed_out}, {"sceDiscMapFunc_7C980FFB0AA27E7A", no_disc_map},
     {"sceCoredumpRegisterCoredumpHandler", ok}, {"sceCoredumpWriteUserData", ok},
     {"sceJpegDecQueryMemorySize", picture_unsupported}, {"sceJpegDecCreate", picture_unsupported},
     {"sceJpegDecParseHeader", picture_unsupported}, {"sceJpegDecDecode", picture_unsupported}, {"sceJpegDecDelete", ok},
@@ -276,6 +295,13 @@ const RuntimeExport exports[] = {
 
 }  // namespace
 
+const char *runtime_tlou_symbol(const char *nid) {
+    static const struct { const char *nid, *symbol; } names[] = {
+#include "import_names_tlou.inc"
+    };
+    const auto *found = std::find_if(std::begin(names), std::end(names), [nid](const auto &n) { return !std::strcmp(n.nid, nid); });
+    return found == std::end(names) ? nullptr : found->symbol;
+}
 void runtime_set_main_segments(const uint64_t (*segments)[3], uint32_t count) {
     main_segment_count = std::min<uint32_t>(count, 4);
     std::copy_n(&segments[0][0], main_segment_count * 3, &main_segments[0][0]);

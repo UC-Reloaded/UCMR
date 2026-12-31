@@ -31,8 +31,8 @@ unsigned char *find_only(unsigned char *begin, unsigned char *end, std::string_v
  * the middle of a frame, which can take longer the first time, so the limit becomes 20 seconds: the comparison reads
  * another number of the image. A GPU that really hangs still ends in the game's halt. */
 const char *longer_frame_limit(unsigned char *image, uint64_t size) {
-    /* the two halves of the elapsed time are added; vucomiss xmm0,[2.0]; ja */
-    constexpr std::string_view kBefore("\xC5\xF2\x58\xC9\xC5\xF2\x58\xC0\xC5\xF8\x2E\x05", 12);
+    /* vaddss xmm0,xmm1,xmm0 (the elapsed time); vucomiss xmm0,[2.0]; ja */
+    constexpr std::string_view kBefore("\xC5\xF2\x58\xC0\xC5\xF8\x2E\x05", 8);
     constexpr std::string_view kMessage("A frame did not complete in %.2f seconds.");
     unsigned char *const end = image + size;
     const unsigned char *message = find_only(image, end, kMessage);
