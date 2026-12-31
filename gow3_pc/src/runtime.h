@@ -125,7 +125,11 @@ void runtime_audio_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
 uintptr_t runtime_rtc_resolve(const char *name);
-uintptr_t runtime_tlou_resolve(const char *name);
+/* The Last of Us Remastered (UNCHARTED_GAME=tlou, set by the launcher). Whatever only that game needs asks this first,
+ * so that the Uncharted games run exactly as without it. */
+int runtime_is_tlou(void);
+void runtime_tlou_install(unsigned char *image, uint64_t size);
+uintptr_t runtime_tlou_resolve(const char *name); /* functions only it imports; 0 in another game */
 /* The game's own segments (address, size, ELF flags), for the functions that describe loaded modules. */
 void runtime_set_main_segments(const uint64_t (*segments)[3], uint32_t count);
 const char *runtime_file_user_dir(void);

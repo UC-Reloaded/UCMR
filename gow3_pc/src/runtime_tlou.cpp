@@ -280,4 +280,4 @@ void runtime_set_main_segments(const uint64_t (*segments)[3], uint32_t count) {
     main_segment_count = std::min<uint32_t>(count, 4);
     std::copy_n(&segments[0][0], main_segment_count * 3, &main_segments[0][0]);
 }
-uintptr_t runtime_tlou_resolve(const char *name) { return RUNTIME_LOOKUP(exports, name); }
+uintptr_t runtime_tlou_resolve(const char *name) { return runtime_is_tlou() ? RUNTIME_LOOKUP(exports, name) : 0; }
