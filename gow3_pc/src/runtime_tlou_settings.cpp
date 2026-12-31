@@ -164,6 +164,48 @@ const char *render_size(unsigned char *image, uint64_t size, uint32_t width, uin
     return nullptr;
 }
 
+/* A picture wider than 16:9. The game keeps the horizontal field of view of 16:9 and cuts off the top and bottom. All
+ * its cameras are set by two functions, which keep the zoom (1 / tan(half the horizontal field of view)) and the aspect
+ * (height / width): the zoom times min(1, aspect * 16/9) keeps the vertical view of 16:9 and adds picture at the sides.
+ * Square and 16:9 cameras stay as they are. */
+const char *wider_view(unsigned char *image, uint64_t size) {
+    /* by angle: vmovss [rbx+244h],xmm0 (zoom); vmovss xmm0,[rbp-24h] (aspect); vmovss [rbx+240h],xmm0 */
+    constexpr std::string_view kByAngle("\xC5\xFA\x11\x83\x44\x02\0\0\xC5\xFA\x10\x45\xDC\xC5\xFA\x11\x83\x40\x02\0\0", 21);
+    /* by zoom (xmm2, aspect in xmm3): vmovss [rdi+248h],xmm0; [rdi+24Ch],xmm1; [rdi+244h],xmm2; [rdi+240h],xmm3 */
+    constexpr std::string_view kByZoom("\xC5\xFA\x11\x87\x48\x02\0\0\xC5\xFA\x11\x8F\x4C\x02\0\0"
+                                       "\xC5\xFA\x11\x97\x44\x02\0\0\xC5\xFA\x11\x9F\x40\x02\0\0", 32);
+    const auto place = [&](std::string_view bytes) {
+        return u3fix::find_unique(image, size, reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size());
+    };
+    const uint64_t angle = place(kByAngle), zoom = place(kByZoom);
+    if (angle == u3fix::kNotFound || zoom == u3fix::kNotFound) return "the cameras were not found";
+    unsigned char *const stub = u3fix::stub_page_near(image, size);
+    if (!stub) return "no room";
+    constexpr float kNumbers[2] = {16.0f / 9.0f, 1.0f};
+    std::memcpy(stub, kNumbers, sizeof kNumbers);
+    size_t at = sizeof kNumbers;
+    const auto put = [&](std::string_view bytes) { std::memcpy(stub + at, bytes.data(), bytes.size()), at += bytes.size(); };
+    const auto distance = [&](const unsigned char *to) {
+        const auto value = static_cast<int32_t>(to - (stub + at + 4));
+        put({reinterpret_cast<const char *>(&value), 4});
+    };
+    unsigned char *const by_angle = stub + at;
+    put({"\xC5\xFA\x10\x4D\xDC", 5});                     /* vmovss xmm1,[rbp-24h] */
+    put({"\xC5\xF2\x59\x0D", 4}), distance(stub);         /* vmulss xmm1,xmm1,[16/9] */
+    put({"\xC5\xF2\x5D\x0D", 4}), distance(stub + 4);     /* vminss xmm1,xmm1,[1] */
+    put({"\xC5\xFA\x59\xC1", 4});                         /* vmulss xmm0,xmm0,xmm1 */
+    put(kByAngle.substr(0, 13));
+    put({"\xE9", 1}), distance(image + angle + 13);
+    unsigned char *const by_zoom = stub + at;
+    put({"\xC5\xE2\x59\x25", 4}), distance(stub);         /* vmulss xmm4,xmm3,[16/9] */
+    put({"\xC5\xDA\x5D\x25", 4}), distance(stub + 4);     /* vminss xmm4,xmm4,[1] */
+    put({"\xC5\xEA\x59\xD4", 4});                         /* vmulss xmm2,xmm2,xmm4 */
+    put(kByZoom.substr(0, 8));
+    put({"\xE9", 1}), distance(image + zoom + 8);
+    if (!u3fix::finish_stub(stub)) return "no room";
+    return u3fix::jump_to(image, angle, 13, by_angle) && u3fix::jump_to(image, zoom, 8, by_zoom) ? nullptr : "no room";
+}
+
 /* The camera's shakes are animations added to it. "Disable Camera Additives", a switch of the makers, leaves them out;
  * the game keeps it in the byte before the one of "Allow Manual Camera Shake", which the code names next to that text. */
 unsigned char *no_shake;
@@ -223,5 +265,9 @@ void runtime_tlou_settings_install(unsigned char *image, uint64_t size) {
     if (wanted && std::sscanf(wanted, "%ux%u", &width, &height) == 2 && !(width == 1920 && height == 1080)) {
         why = render_size(image, size, width, height);
         std::printf("The Last of Us: rendering at %ux%u: %s\n", width, height, why ? why : "on");
+        if (!why && width * 9 > height * 16) {
+            why = wider_view(image, size);
+            std::printf("The Last of Us: more picture at the sides: %s\n", why ? why : "on");
+        }
     }
 }
