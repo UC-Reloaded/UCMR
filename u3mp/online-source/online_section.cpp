@@ -573,7 +573,7 @@ Account &account_for(const std::string &key, const std::string &host, int port, 
     g.accounts[id] = std::move(a);
     return r;
 }
-Account &acct(const std::string &game) {
+Account &account_of(const std::string &game) {
     return account_for(g.default_key, g.default_host, g.default_port, picked_user(g.settings, game, g.default_key));
 }
 Account *find_account(const std::string &id) {
@@ -799,7 +799,7 @@ void finish_save(Account &a, Derived &d) {
     store_in(s, a).set("connect", Value::boolean(true));
     if (!save_settings(s)) note = " (the settings could not be saved)";
     g.settings = s;
-    Account &b = key_of(d.game) == a.key ? acct(d.game) : a;   // the session of the saved login
+    Account &b = key_of(d.game) == a.key ? account_of(d.game) : a;   // the session of the saved login
     const bool same = &b == &a;
     a.confirm_delete.clear();
     close_form(a);
@@ -868,7 +868,7 @@ void switch_account(const std::string &game, Account &a, const std::string &pick
     close_form(a);
     say(a, "");
     drop_unused();
-    Account &b = acct(game);
+    Account &b = account_of(game);
     b.confirm_delete.clear();
     if (!has_login(b)) {
         set_account(b, "error", "No saved password");
@@ -944,10 +944,10 @@ void delete_login(const std::string &game, Account &a) {
     say(a, "");
     set_account(a, "idle", "Not configured");
     drop_unused();
-    Account &b = acct(game);
+    Account &b = account_of(game);
     say(b, "Deleted the saved login of " + gone + "." + (saved ? "" : " (the settings could not be saved)"), !saved);
     for (auto &gm : users_of) {
-        Account &c = acct(gm);
+        Account &c = account_of(gm);
         if (c.current.empty()) { set_account(c, "idle", "Not configured"); continue; }
         if (was_on && has_login(c) && !(c.active || c.held || c.paused)) sign_in_now(c);
         else if (!(c.active || c.held || c.paused)) set_account(c, "idle", has_login(c) ? "Not connected" : "Not configured");
@@ -1032,7 +1032,7 @@ void account_op_done(Account &a, const std::string &state, const std::string &te
         save_settings(s);
         wipe(derived);
         g.settings = s;
-        Account &b = key_of(game) == a.key ? acct(game) : a;
+        Account &b = key_of(game) == a.key ? account_of(game) : a;
         if (&b != &a) {   // the page shows the new account's session now: the creation's state goes with it
             b.new_user = a.new_user;
             b.create_said = a.create_said;
@@ -1068,7 +1068,7 @@ void auto_connect(Account &a) {
 void auto_start() {
     for (const char *game : {"u3", "u2"})
         if (!strip(dns_of(game).dns).empty()) check_dns(game);
-    for (const char *game : {"u3", "u2"}) auto_connect(acct(game));
+    for (const char *game : {"u3", "u2"}) auto_connect(account_of(game));
 }
 
 void pause_account(Account &a, const char *text) {
@@ -1526,7 +1526,7 @@ std::string intro_text(const std::string &game, const Account &a) {
 // which server this page's game plays on, and whether the other game shares its account
 std::string where_text(const std::string &game) {
     if (game == "tlou")
-        return in_use_by_uncharted(acct(game)) ? "The Last of Us uses the same account as Uncharted: one sign-in and one friends list for all."
+        return in_use_by_uncharted(account_of(game)) ? "The Last of Us uses the same account as Uncharted: one sign-in and one friends list for all."
                                                : "The Last of Us uses its own account.";
     const std::string other = game_name(game == "u2" ? "u3" : "u2");
     return std::string(game_name(game)) + " plays on " RELOADED_NAME ". " + other +
@@ -1536,7 +1536,7 @@ std::string where_text(const std::string &game) {
 
 Value page(const std::string &game_in) {
     const std::string game = game_of(game_in);
-    Account &a = acct(game);
+    Account &a = account_of(game);
     const std::vector<std::string> users = saved_users(g.settings, a.key);
     const std::string def = default_user(g.settings, a.key);
     DnsBox &db = dns_of(game);
@@ -1684,7 +1684,7 @@ bool open(const std::wstring &user_dir, const Value &st) {
         migrate(g.settings);
         read_host(st);   // each game's DNS
         for (const char *game : {"u3", "u2"}) dns_of(game).text = dns_of(game).dns.empty() ? "Not set" : "Not checked yet";
-        for (const char *game : {"u3", "u2"}) acct(game);
+        for (const char *game : {"u3", "u2"}) account_of(game);
         g.instance = CreateMutexW(nullptr, FALSE, INSTANCE_MUTEX);
         claim_instance();
         if (!g.instance) g.owner = true;   // no mutex on this system: nothing to wait for
@@ -1711,7 +1711,7 @@ Value tick(const Value &host) {
             // The Last of Us may have an account of its own: signed in once it is the chosen game
             if (!g.auto_start_at && !g.tlou_started && chosen_game == "tlou") {
                 g.tlou_started = true;
-                auto_connect(acct("tlou"));
+                auto_connect(account_of("tlou"));
             }
             if (now >= g.next_watch) {
                 g.next_watch = now + 1000;
@@ -1750,7 +1750,7 @@ Value act(const std::string &game_in, const std::string &i, const std::string &k
     try {
         read_host(host);
         const std::string game = game_of(game_in);
-        Account &a = acct(game);
+        Account &a = account_of(game);
         // a Delete pressed once waits for the second press only until anything else happens
         if (i != "online:account_delete") a.confirm_delete.clear();
         const std::string field = "online:field:";
@@ -1814,7 +1814,7 @@ Value handoff(const std::string &game_in, const Value &host) {
     try {
         read_host(host);
         const std::string game = game_of(game_in);
-        Account &a = acct(game);
+        Account &a = account_of(game);
         const bool live = g.alive && has_login(a);
         char relay_buf[64] = {};
         std::string relay;
