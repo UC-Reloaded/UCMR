@@ -564,11 +564,11 @@ double mtime_of(const std::wstring &path, bool &ok) {   // Unix seconds of the l
 }
 #endif
 
-// Most recently written boot.log among the three games' folders, or an empty path.
+// Most recently written boot.log among the games' folders, or an empty path.
 std::wstring latest_log(const std::wstring &root) {
     std::wstring best;
     double best_time = 0;
-    for (const wchar_t *folder : {L"uncharted", L"big2-ps4_Shipping", L"big3-ps4_Shipping"}) {
+    for (const wchar_t *folder : {L"uncharted", L"big2-ps4_Shipping", L"big3-ps4_Shipping", L"tlou"}) {
         const std::wstring log = root + L"\\analysis\\" + folder + L"\\boot.log";
         bool ok = false;
         const double t = mtime_of(log, ok);
@@ -868,8 +868,9 @@ json::Value play_questions(const json::Value &state) {
     json::Value config = state.get("config") && state.get("config")->is_object() ? *state.get("config") : json::Value::object();
     const std::string root = str_field(state, "root"), game = str_field(state, "game_dir"), update = str_field(state, "update_dir");
 
+    const bool collection = str_field(state, "game") != "tlou";   // The Last of Us has other updates (core.cpp tlou_check)
     const std::string version = system_answer("app_version", game);
-    if (update.empty() && !version.empty() && version < "01.02" && str_field(config, "warned_no_update") != game) {
+    if (collection && update.empty() && !version.empty() && version < "01.02" && str_field(config, "warned_no_update") != game) {
         const std::string title = lower_ascii(name_of(game)) == "uroot" ? name_of(parent_of(game)) : name_of(game);
         json::Value q = question("without_update",
             "Update 1.02 is missing: this game folder holds version " + lstrip_zeros(version) +
@@ -881,7 +882,7 @@ json::Value play_questions(const json::Value &state) {
         list.items.push_back(std::move(q));
     }
 
-    if (!update.empty()) {
+    if (collection && !update.empty()) {
         const std::vector<std::string> problems = update_problems(root, update);
         if (!problems.empty()) {
             std::string named;
@@ -945,7 +946,7 @@ json::Value play_end(const json::Value &state) {
         // 24 Oct 2026 (#148, #163, #172): players on an unpatched 1.00 game filed its crashes as port bugs, while the
         // port's fixes are largely made for update 1.02; say so next to the crash
         const std::string version = system_answer("app_version", game);
-        if (update.empty() && !version.empty() && version < "01.02")
+        if (str_field(state, "game") != "tlou" && update.empty() && !version.empty() && version < "01.02")
             reason += "\n\nNote: this game folder is version " + lstrip_zeros(version) +
                       " without update 1.02, and the bulk of this port's crash fixes rely on that update. Add it first "
                       "(SETUP, step 2).";

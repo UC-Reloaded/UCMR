@@ -238,6 +238,7 @@ const std::vector<std::pair<std::string, std::string>> GAME_SPEEDS = {
 
 Value unlocks_section(const State &state);   // defined with ADVANCED's toggles
 std::string config_str(const State &state, const std::string &key, const std::string &fallback);
+bool is_tlou(const State &state) { return config_str(state, "game", "u1") == "tlou"; }
 std::string text_of(const Value &v);
 Value box(const std::string &id, const char *dir, Value items);
 Value packed_fill(Value item, const char *side, const char *fill);
@@ -1083,6 +1084,10 @@ struct SetupButton { const char *action, *label; };
 const SetupButton SETUP_GAME[] = {{"choose_game_dir", "Change game folder"}, {"install_game_pkg", "Install from PKG"},
                                   {"check_game_files", "Check game files"}};
 const SetupButton SETUP_UPDATE[] = {{"choose_update_folder", "Choose update folder"}, {"install_update_pkg", "Install from PKG"}};
+// SETUP's section of The Last of Us Remastered (core.cpp pkg_call)
+const SetupButton TLOU_GAME[] = {{"tlou_game_dir", "Change game folder"}, {"tlou_game_pkg", "Install from PKG"},
+                                 {"tlou_check", "Check game files"}};
+const SetupButton TLOU_UPDATE[] = {{"tlou_update_dir", "Choose update folder"}, {"tlou_update_pkg", "Install from PKG"}};
 template <size_t N> Value setup_buttons(const std::string &key, const SetupButton (&list)[N]) {
     Value line = array();
     for (auto &b : list)
@@ -1202,6 +1207,42 @@ Value page_setup(const State &state) {
         page.items.push_back(section(p + key, title, std::move(list_items)));
     };
 
+    // The Last of Us Remastered: a game of its own, with the same ways to install it
+    auto tlou_step = [&](std::vector<Value> &items) {
+        const Value *t = state.tools.get("tlou");
+        const Value &lines = t && t->kind == Value::Object ? *t : none;
+        auto line = [&](const std::string &key) {
+            const std::string s = str_or(lines.get(key), "");
+            if (!s.empty()) items.push_back(label(p + "line:tlou_" + key, s, DIM, CARD, 9));
+        };
+        items.push_back(row(p + "row:tlou_game", "Your game folder",
+                            "Choose your own dump of The Last of Us Remastered from your PS4 or PS5: the folder that holds "
+                            "eboot.bin and sce_sys. The launcher checks every game file. Is your dump a package (.pkg)? "
+                            "Install from PKG unpacks it into a folder and uses that.",
+                            setup_buttons("tlou_game", TLOU_GAME)));
+        line("game_dir");
+        for (auto &v : status_line("tlou_game", lines.get("game_check") ? *lines.get("game_check") : none)) items.push_back(std::move(v));
+        items.push_back(separator());
+        items.push_back(row(p + "row:tlou_update", "Your update 1.11 folder (optional)",
+                            "Choose your own extracted update 1.11 folder, only if your game folder does not hold it already. "
+                            "If your update dump is a package (.pkg), Install from PKG unpacks it.",
+                            setup_buttons("tlou_update", TLOU_UPDATE)));
+        line("update");
+        const Value &update = lines.get("update_check") ? *lines.get("update_check") : none;
+        if (!str_or(update.get("reason"), "").empty())
+            for (auto &v : status_line("tlou_update", update)) items.push_back(std::move(v));
+    };
+    const char *const TLOU_TITLE = "The Last of Us Remastered";
+    if (is_tlou(state)) {   // the quality levels are the Collection's: only its game step here
+        std::vector<Value> own, collection;
+        tlou_step(own);
+        add_section("tlou", TLOU_TITLE, own);
+        game_step(collection);
+        collection.push_back(label(p + "tlou_note", "Pick an Uncharted game at the top to choose its quality level.", MUTED, CARD, 9));
+        add_section("wizard", "Uncharted: The Nathan Drake Collection", collection);
+        return page;
+    }
+
     // the steps top to bottom: done ones with their check (a click goes back), this one open, the rest dimmed
     std::vector<Value> body;
     if (now == 1) game_step(body);
@@ -1223,6 +1264,10 @@ Value page_setup(const State &state) {
     std::vector<Value> items;
     stepper(items, p, lines, now, std::move(body), std::move(nav));
     add_section("wizard", complete ? "Your game" : "Set up your game", items);
+    std::vector<Value> tlou_items;
+    tlou_step(tlou_items);
+    add_section("tlou", TLOU_TITLE, tlou_items);
+    for (auto &s : page.items) s.set("column", Value::text("wide"));   // one under the other: the steps keep the whole width
     return page;
 }
 
@@ -1897,6 +1942,7 @@ Value page_tools(const State &state) {
     const std::string p = "native:tools:";
     Value page = array();
     for (auto &sec : tool_sections()) {
+        if (is_tlou(state) && std::string(sec.title) != "Troubleshooting") continue;   // shortcuts, Steam and PS4 saves are the Collection's
         Value line = array();
         for (auto &b : sec.buttons) line.items.push_back(packed(button(p + b.action, b.label, "secondary"), "left"));
         std::vector<Value> items;
@@ -1918,6 +1964,8 @@ bool act_tools(const std::string &id, const std::string &kind, Changes &changes)
         for (auto &b : sec.buttons) known = known || action == b.action;
     for (auto &b : SETUP_GAME) known = known || action == b.action;   // SETUP's steps
     for (auto &b : SETUP_UPDATE) known = known || action == b.action;
+    for (auto &b : TLOU_GAME) known = known || action == b.action;
+    for (auto &b : TLOU_UPDATE) known = known || action == b.action;
     if (!known) return false;
     changes.call = Value::object();
     changes.call.set("name", Value::text(action));
@@ -2242,6 +2290,16 @@ Capture capture_of(const State &state) {
     return c;
 }
 
+// The Last of Us does other things with the buttons than the Collection: there they carry their own names
+std::string button_name(const State &state, const std::string &action, const std::string &shown) {
+    static const std::pair<const char *, const char *> names[] = {
+        {"cross", "Cross"}, {"circle", "Circle"}, {"square", "Square"}, {"triangle", "Triangle"},
+        {"l1", "L1"}, {"r1", "R1"}, {"l2", "L2"}, {"r2", "R2"}, {"WEAPONS (D-PAD)", "D-PAD"}};
+    if (is_tlou(state))
+        for (auto &n : names) if (action == n.first) return n.second;
+    return shown;
+}
+
 Value page_controls(const State &state) {
     const std::string p = "native:controls:";
     const Value *settings = game_settings(state);
@@ -2268,8 +2326,9 @@ Value page_controls(const State &state) {
     std::vector<Value> pad;
     pad.push_back(row(p + "row:vibration", "Controller vibration", "",
                       toggle(p + "vibration", setting("vibration", Value::boolean(true)).truthy())));
-    pad.push_back(row(p + "row:prompts", "Button icons", "Auto follows the device you play with (a controller's own buttons).",
-                      choice(p + "prompts", setting("prompts", Value::text("auto")), pairs_of("PROMPT_MODES"), "")));
+    if (!is_tlou(state))   // the icons are the Collection's
+        pad.push_back(row(p + "row:prompts", "Button icons", "Auto follows the device you play with (a controller's own buttons).",
+                          choice(p + "prompts", setting("prompts", Value::text("auto")), pairs_of("PROMPT_MODES"), "")));
     // the sticks' dead zones (GitHub #195), in whole percent of the travel
     const char *const zones[][3] = {
         {"dead_zone_left", "Left stick dead zone", "Movement up to this much of the stick's travel counts as none (against drift). 0%: every movement counts."},
@@ -2304,13 +2363,13 @@ Value page_controls(const State &state) {
         for (auto &g : groups->items) {
             if (g.items.size() != 2) continue;
             Value &column = columns[index < 2 ? 0 : 1];
-            column.items.push_back(packed_fill(label(p + "group:" + text_of(g.items[0]), text_of(g.items[0]), GOLD, CARD, 9),
+            column.items.push_back(packed_fill(label(p + "group:" + text_of(g.items[0]), button_name(state, text_of(g.items[0]), text_of(g.items[0])), GOLD, CARD, 9),
                                                "top", "x"));
             for (auto &entry : g.items[1].items) {
                 if (entry.items.size() != 2) continue;
                 const std::string action = text_of(entry.items[0]);
                 Value line = array();
-                Value name = label(p + "action:" + action, text_of(entry.items[1]), TEXT, CARD, 9);
+                Value name = label(p + "action:" + action, button_name(state, action, text_of(entry.items[1])), TEXT, CARD, 9);
                 name.set("w", Value::integer(196));   // a fixed name column, so the slots line up as a grid
                 line.items.push_back(packed(std::move(name), "left"));
                 const Value *list = merged.get(action);
@@ -3711,6 +3770,13 @@ const std::vector<std::string> U2MP_BUTTONS = {"ps3:choose", "ps3:clear", "data:
 // GRAPHICS: DISPLAY's resolution and picture (with the stable extras), PERFORMANCE's frame rate and the counter; the
 // settings fewer players touch are folded away. The experimental ones are on EXPERIMENTAL.
 Value page_graphics(const State &state) {
+    if (is_tlou(state)) {   // its picture is the PS4's 1080p at up to 60 fps: only the window and the last pass over it
+        Value display = page_display(state);
+        Value page = array();
+        page.items.push_back(take_section(display, "native:display:picture"));
+        page.items.push_back(take_section(display, "native:display:counter"));
+        return page;
+    }
     Value display = page_display(state), perf = page_performance(state), advanced = page_advanced(state);
     Value page = array();
     for (auto &item : perf.items)   // the "★ = recommended" note
@@ -3754,6 +3820,16 @@ Value page_graphics(const State &state) {
 Value page_game(const State &state) {
     Value advanced = page_advanced(state);
     Value game = take_section(advanced, "native:advanced:game");
+    if (is_tlou(state)) {
+        Value own = array();
+        for (const char *key : {"language", "menu_shortcut"}) own.items.push_back(take_row(game, std::string("native:advanced:row:") + key));
+        for (auto &r : own.items)
+            if (str_or(r.get("id"), "") == "native:advanced:row:language")
+                r.set("hint", Value::text("The system language the game starts with: menus and subtitles, and speech where your copy has it."));
+        Value page = array();
+        page.items.push_back(section("native:advanced:game", "Game", with_separators(std::move(own.items))));
+        return page;
+    }
     add_rows(game, {toggle_row(state, "torch_forward")});
     Value page = array();
     page.items.push_back(std::move(game));
@@ -3812,6 +3888,11 @@ Value page_overview(const State &state) {
         line.items.push_back(packed(status_mark(p + "mark:" + key, any ? "ok" : "todo", n), "left"));
         line.items.push_back(packed(button(p + "play:" + key, any ? "Continue" : "Play", any ? "primary" : "secondary"), "left"));
         sp.push_back(row(p + "row:" + key, title, hint, box(p + "game:" + key, "h", std::move(line))));
+    }
+    if (o.get("tlou") && o.get("tlou")->truthy()) {   // The Last of Us, once its folder is good
+        Value line = array();
+        line.items.push_back(packed(button(p + "play:tlou", "Play", "secondary"), "left"));
+        sp.push_back(row(p + "row:tlou", "The Last of Us Remastered", "Its saves are listed in the game.", box(p + "game:tlou", "h", std::move(line))));
     }
     Value sp_items = array();
     for (auto &v : with_separators(std::move(sp)).items) sp_items.items.push_back(v);

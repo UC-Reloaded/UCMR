@@ -727,8 +727,8 @@ void LauncherWindow::layout()
     m_footer->setSize(QSizeF(w - s - 2 * theme::gutter, 76));
     m_titleButtons->setPosition(QPointF(w - 3 * 40 - 2 * 4 - 10, 8));   // three 40 px buttons, 4 apart
     // the selected game's title: as wide as the room left of the game cards
-    const qreal room = std::max<qreal>(120, (w - s) - theme::gutter - 3 * 172 - 2 * 12 - theme::gutter - 24);
-    m_heroVersions->setWidth(room);
+    const qreal room = std::max<qreal>(120, (w - s) - theme::gutter - 4 * 140 - 3 * 12 - theme::gutter - 24);
+    m_heroVersions->setWidth(std::max(room, w - s - 2 * theme::gutter - 138));   // above the cards, up to the title buttons
     m_heroSub->setWidth(room);
     m_heroTitle->setWidth(room);
     const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
@@ -807,7 +807,7 @@ void LauncherWindow::buildCards(const QVariantList &games)
         const QString key = game.value("key").toString();
         const bool selected = truthy(game.value("selected"));
         auto *card = item(m_cards);
-        card->setSize(QSizeF(172, 92));
+        card->setSize(QSizeF(140, 92));
         auto *glass = item(card);   // the glass: what lies behind it blurred, inside rounded corners, under a dark tint
         fill(glass, card);
         auto *blur = new GlassBlur(glass);

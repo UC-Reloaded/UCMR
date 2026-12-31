@@ -78,6 +78,7 @@ UN_API int un_update_notes(int count, int timeout, char *out, int cap);
 UN_API void un_update_cleanup(const un_path_char *root);
 UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char *out, int cap);
 UN_API int un_check_game_files(const un_path_char *root, const un_path_char *game, char *out, int cap);
+UN_API int un_check_tlou_files(const un_path_char *root, const un_path_char *game, char *out, int cap);
 UN_API int un_dns_probe(const char *ipv4, int timeout_ms);
 UN_API int un_game_update(const char *what, const un_path_char *root, const char *args_json, char *out, int cap);
 #ifndef _WIN32
@@ -93,7 +94,7 @@ namespace {
 using json::Value;
 
 const char *const APP_TITLE = "UCMR";
-const char *const GAME_KEYS[] = {"u1", "u2", "u3"};
+const char *const GAME_KEYS[] = {"u1", "u2", "u3", "tlou"};
 
 // ------------------------------------------------------------------------------------------------ helpers
 
@@ -954,6 +955,7 @@ struct DumpCompare {
 };
 DumpCompare g_compare;
 bool migrate_setup();
+bool setup_complete();
 void ready_status();
 void game_status();   // ready, or the multiplayer update that keeps PLAY off
 void show_tab(std::string name, bool save);
@@ -1156,7 +1158,139 @@ bool migrate_setup() {
 }
 // the whole first-run setup is done: the game's check good, and the player finished the steps (an install from before the
 // steps gets setup_done at start, see start_setup_state)
-bool setup_complete() { return setup_ready() && truthy(g.config.get("setup_done")); }
+bool collection_complete() { return setup_ready() && truthy(g.config.get("setup_done")); }
+
+// ------------------------------------------------------------------------------------------------ The Last of Us Remastered
+// A game of its own beside the Collection: its folder and its update (launcher.json tlou_dir, tlou_update_dir) are chosen
+// and checked in a section of their own on SETUP, and either game plays without the other one.
+
+bool tlou() { return game_key() == "tlou"; }
+
+std::string tlou_dir() {
+    const std::string folder = text(g.config, "tlou_dir");
+    if (folder.empty()) return "";
+    if (g.wine && !exists(folder)) {   // as game_dir(): the path came from a different Wine prefix
+        const std::string here = sys("windows_path", text(g.config, "tlou_dir_unix"));
+        if (!here.empty() && exists(here)) return as_path(here);
+    }
+    return as_path(folder);
+}
+std::string tlou_update() {   // the chosen update folder, else one beside the game (<name>-update, <name>-patch)
+    const std::string chosen = text(g.config, "tlou_update_dir"), dir = tlou_dir();
+    if (!chosen.empty() && is_game_dir(as_path(chosen))) return as_path(chosen);
+    const std::string found = dir.empty() ? "" : sys("update_dir", dir);
+    return found.empty() ? "" : as_path(found);
+}
+// the selected game's folder and update
+std::string play_dir() { return tlou() ? tlou_dir() : game_dir(); }
+std::string play_update() { return tlou() ? tlou_update() : update_dir(); }
+
+const char *const TLOU_ONLY_HERE = "build/ps4/main/world-bills.psarc";   // a file no other game has (any region)
+bool is_tlou_dir(const std::string &dir) { return is_game_dir(dir) && is_file(join(dir, TLOU_ONLY_HERE)); }
+
+struct TlouSetup {
+    StepCheck game, update;
+    std::string dir, title, progress_game, progress_update;   // progress_*: a package install's line
+    long long at = 0, gen = 0;       // when it was looked at; the running file check
+    bool running = false, have = false, tell_result = false;   // tell_result: Check game files was pressed
+    std::pair<int, std::string> result;
+} g_tlou;
+
+void tlou_compare(const std::string &dir) {   // every file of the list, in a thread
+    g_tlou.running = true;
+    g_tlou.have = false;
+    const long long gen = ++g_tlou.gen;
+    auto out = std::make_shared<std::pair<int, std::string>>();
+    background([out, r = port::arg_string(port::arg(g.root)), d = port::arg_string(port::arg(dir))]() {
+        *out = text_call([&](char *o, int cap) { return un_check_tlou_files(r.c_str(), d.c_str(), o, cap); });
+    }, [out, gen]() {
+        if (gen != g_tlou.gen) return;   // a newer check replaced it
+        g_tlou.running = false;
+        g_tlou.have = true;
+        g_tlou.result = *out;
+        g_tlou.at = 0;
+        if (g_tlou.tell_result) {
+            g_tlou.tell_result = false;
+            tell(out->first == 0 ? "info" : "error", (out->first == 0 ? "All game files are present.\n\n"
+                                                                      : "Some game files are missing or damaged. Unpack or "
+                                                                        "dump the game again.\n\n") + out->second.substr(0, 1500));
+        }
+        if (tlou() && g.tab == "setup" && setup_complete()) show_tab("overview", false);
+        if (!g.playing) game_status();
+    });
+}
+
+void tlou_look() {
+    StepCheck c, u;
+    const std::string dir = g_tlou.dir;
+    if (dir.empty()) {
+        c.reason = "Choose the folder of your own PS4 or PS5 dump of The Last of Us Remastered: the one that holds eboot.bin and sce_sys.";
+    } else if (c.state = "bad"; !exists(dir)) {
+        c.reason = "This folder is not there any more: " + dir + ". Choose your game folder again.";
+    } else if (!is_tlou_dir(dir)) {
+        c.reason = "This is not The Last of Us Remastered, or its dump is incomplete. Choose the folder of your own dump.";
+    } else if (g_tlou.title = sfo_text(dir, "TITLE_ID"); g_tlou.title.empty()) {
+        c.reason = "sce_sys/param.sfo is unreadable, so this dump is incomplete. Dump the game again.";
+    } else {
+        const Value *seen = g.config.get("tlou_verified");
+        const bool known = seen && text(*seen, "game_dir") == dir && text(*seen, "title") == g_tlou.title;
+        if (!known && !g_tlou.running && !g_tlou.have) tlou_compare(dir);
+        const std::string first = g_tlou.result.second.substr(0, g_tlou.result.second.find('\n'));
+        if (g_tlou.running) {
+            c.state = "now";
+            c.reason = "Checking the files of " + g_tlou.title + "...";
+        } else if (g_tlou.have && (g_tlou.result.first == 1 || g_tlou.result.first == 3)) {
+            const size_t colon = first.rfind(": ");
+            c.reason = "Bad dump: " + (colon == std::string::npos ? first : first.substr(colon + 2)) +
+                       ". The game would stop where one of these files is needed. Dump the game again from your console.";
+            c.detail = first.size() < g_tlou.result.second.size() ? g_tlou.result.second.substr(first.size() + 1, 400) : "";
+            if (known) change_config("tlou_verified", Value::object());
+        } else {
+            c.state = "ok";
+            c.reason = "Good dump: " + g_tlou.title + ", every file checks out.";
+            if (!known && g_tlou.have && g_tlou.result.first == 0) {
+                Value v = Value::object();
+                v.set("game_dir", Value::text(dir));
+                v.set("title", Value::text(g_tlou.title));
+                change_config("tlou_verified", v);
+            }
+        }
+        const std::string own = sys("app_version", dir), folder = tlou_update();
+        if (!own.empty() && own >= "01.11") {
+            u.state = "ok";
+            u.reason = "Already in your game folder (version " + own + ").";
+        } else if (folder.empty()) {
+            u.reason = "No update: the game starts as version " + (own.empty() ? std::string("?") : own) + ". Update 1.11 is optional.";
+        } else {
+            const std::string v = sys("app_version", folder), id = sfo_text(folder, "TITLE_ID");
+            u.state = v == "01.11" && id == g_tlou.title ? "ok" : "bad";
+            u.reason = u.state == "ok" ? "Good update: 1.11 (" + id + ")."
+                       : id != g_tlou.title ? "This update is for " + id + " but your game is " + g_tlou.title + ": use the update of the same region."
+                                            : "This update is version " + v + "; the launcher knows update 1.11. The game starts without it.";
+            u.detail = folder;
+        }
+    }
+    g_tlou.game = c;
+    g_tlou.update = u;
+}
+const TlouSetup &tlou_check(bool again = false) {
+    const std::string dir = tlou_dir();
+    const bool moved = dir != g_tlou.dir;
+    if (moved || again) {
+        ++g_tlou.gen;   // a check of the old folder that still runs is not this one's
+        g_tlou.running = g_tlou.have = false;
+        g_tlou.dir = dir;
+        if (again && is_tlou_dir(dir)) tlou_compare(dir);
+    }
+    if (moved || again || !g_tlou.at || now_ms() - g_tlou.at >= 2000) {
+        g_tlou.at = now_ms();
+        tlou_look();
+    }
+    return g_tlou;
+}
+
+// the selected game can be played: the other tabs open and PLAY is on
+bool setup_complete() { return tlou() ? tlou_check().game.state == "ok" : collection_complete(); }
 
 Value step_value(const StepCheck &c) {
     Value v = Value::object();
@@ -1174,8 +1308,17 @@ Value setup_steps() {
     s.set("game_check", step_value(c.game));
     s.set("update_check", step_value(c.update));
     s.set("ready", Value::boolean(setup_ready()));
-    s.set("complete", Value::boolean(setup_complete()));
+    s.set("complete", Value::boolean(collection_complete()));
     return s;
+}
+Value tlou_lines() {   // SETUP's section of The Last of Us
+    const TlouSetup &s = tlou_check();
+    Value t = Value::object();
+    t.set("game_dir", Value::text(!s.progress_game.empty() ? s.progress_game : s.dir.empty() ? "" : "Game folder: " + s.dir));
+    t.set("update", Value::text(!s.progress_update.empty() ? s.progress_update : ""));
+    t.set("game_check", step_value(s.game));
+    t.set("update_check", step_value(s.update));
+    return t;
 }
 Value tools_lines() {
     Value t = Value::object();
@@ -1183,6 +1326,7 @@ Value tools_lines() {
     t.set("update", Value::text(!g.progress_update.empty() ? g.progress_update : update_text()));
     t.set("ini", Value::text("Settings file: " + ini_file(game_key())));
     t.set("steps", setup_steps());
+    t.set("tlou", tlou_lines());
     return t;
 }
 
@@ -2450,7 +2594,7 @@ void apply_preset(const std::string &name) {
 // in the background.
 std::string game_logs() {   // the games' logs, one per line: the newest one naming a graphics card decides
     std::string logs;
-    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping"})
+    for (const char *folder : {"uncharted", "big2-ps4_Shipping", "big3-ps4_Shipping", "tlou"})
         logs += (logs.empty() ? "" : "\n") + join(join(join(g.data, "analysis"), folder), "boot.log");
     return logs;
 }
@@ -2488,6 +2632,7 @@ void auto_setup_all() {
     Value config_changes = Value::object();
     Value *games = g.config.get("games");
     for (const char *game : GAME_KEYS) {
+        if (std::string(game) == "tlou") continue;   // these settings are the Collection's
         Value *entry = games ? games->get(game) : nullptr;
         if (!entry || !entry->is_object()) continue;
         Value config = g.config;
@@ -2543,8 +2688,15 @@ Value default_controls() {
 }
 
 void reset_settings() {
-    ask("yesno", "Put " + game_name() + "'s settings back to the Medium preset?", [](const Value &yes) {
+    ask("yesno", "Put " + game_name() + "'s settings back to " + (tlou() ? "their defaults?" : "the Medium preset?"), [](const Value &yes) {
         if (!yes.truthy()) return;
+        if (tlou()) {   // no presets: they are the Collection's
+            for (auto &f : default_controls().fields) game_settings().set(f.first, f.second);
+            for (auto &f : g.ini_defaults.fields) g.ini.set(f.first, f.second);
+            save_ini(g.ini);
+            save_controls();
+            return;
+        }
         for (auto &f : default_game_settings().fields) game_settings().set(f.first, f.second);
         for (auto &f : default_controls().fields) game_settings().set(f.first, f.second);
         for (auto &f : g.ini_defaults.fields) g.ini.set(f.first, f.second);
@@ -2566,6 +2718,7 @@ std::string launcher_script() { return join(join(g.root, "launcher"), "uncharted
 Value games_list() {
     Value list = array();
     for (auto &game : g.games.items) {
+        if (text(game, "key") == "tlou") continue;   // the shortcuts' and Steam's names and pictures are the Collection's
         Value e = Value::object();
         e.set("key", Value::text(text(game, "key")));
         e.set("name", Value::text(text(game, "name")));
@@ -2586,7 +2739,8 @@ void run_action(const std::string &name, const Value &value, long long step, con
     Value state = Value::object();
     state.set("root", Value::text(g.root));
     state.set("data", Value::text(g.data));
-    state.set("user_dir", Value::text(g.user_dir));
+    // The Last of Us keeps its saves in a folder of its own (start.cpp, --user)
+    state.set("user_dir", Value::text(name == "open_saves" && tlou() ? join(g.user_dir, "tlou") : g.user_dir));
     state.set("game_dir", Value::text(game_dir()));
     state.set("game_running", Value::boolean(g.playing));
     state.set("wine", Value::boolean(g.wine));
@@ -2929,12 +3083,14 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
     const Value *entry = game_entry(game_key());
     const std::string starter = join(join(join(g.root, "launcher"), "native"), port::program_name("game_starter.exe"));
     std::vector<std::pair<std::string, Value>> env;
-    env.push_back({"GOW3_TITLE_SUFFIX", Value::text(version_suffix(u3_imported_version()))});
+    env.push_back({"GOW3_TITLE_SUFFIX", Value::text(tlou() ? " - Launcher Version: " + shipped_versions().first
+                                                           : version_suffix(u3_imported_version()))});
     {   // the game window's title: the game's own name instead of the collection's
         const std::string key = game_key();
         const char *name = key == "u1" ? "Uncharted: Drake's Fortune Remastered"
                          : key == "u2" ? "Uncharted 2: Among Thieves Remastered"
-                         : key == "u3" ? "Uncharted 3: Drake's Deception Remastered" : nullptr;
+                         : key == "u3" ? "Uncharted 3: Drake's Deception Remastered"
+                         : key == "tlou" ? "The Last of Us Remastered" : nullptr;
         if (name) env.push_back({"GOW3_TITLE", Value::text(name)});
     }
     {
@@ -2945,9 +3101,14 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
             for (auto &p : list.items)
                 if (p.items.size() == 2) env.push_back({text(&p.items[0]), p.items[1]});
     }
-    u3_env(env);
-    u2_env(env, overlay);
-    if (!chosen_update().empty()) env.push_back({"UNCHARTED_UPDATE", Value::text(chosen_update())});
+    if (tlou()) {   // "0": no update, also not one beside the folder that is not good (tlou_look)
+        const bool good = tlou_check().update.state == "ok" && !tlou_update().empty();
+        env.push_back({"UNCHARTED_UPDATE", Value::text(good ? tlou_update() : "0")});
+    } else {
+        u3_env(env);
+        u2_env(env, overlay);
+        if (!chosen_update().empty()) env.push_back({"UNCHARTED_UPDATE", Value::text(chosen_update())});
+    }
     // the full environment the starter gets
     Value env_list = array();
     {
@@ -2960,8 +3121,9 @@ void start_game(std::function<void(bool)> done, const std::string &overlay) {
     }
     Value command = array();
     for (const std::string &a : {starter, std::string("--boot"), std::string("--seconds"), std::string("0"),
-                                 std::string("--executable"), text(*entry, "exe"), std::string("--game"), game_dir()})
+                                 std::string("--executable"), text(*entry, "exe"), std::string("--game"), play_dir()})
         command.items.push_back(Value::text(a));
+    if (tlou()) command.items.push_back(Value::text("--tlou"));   // its program has Uncharted 1's name
     Value request = Value::object();
     request.set("command", command);
     request.set("env", env_list);
@@ -2997,11 +3159,12 @@ void play(std::function<void(bool)> done = nullptr) {
         Value state = Value::object();
         state.set("root", Value::text(g.root));
         state.set("config", g.config);
-        state.set("game_dir", Value::text(game_dir()));
-        state.set("update_dir", Value::text(update_dir()));
+        state.set("game", Value::text(game_key()));
+        state.set("game_dir", Value::text(play_dir()));
+        state.set("update_dir", Value::text(play_update()));
         const Value questions = json_call(un_play_questions, state);
         auto list = std::make_shared<std::vector<Value>>(questions.kind == Value::Array ? questions.items : std::vector<Value>{});
-        if (!g.newer.empty() && (u3_on() || u2_usable())) {   // an outdated launcher starts the game without multiplayer
+        if (!tlou() && !g.newer.empty() && (u3_on() || u2_usable())) {   // an outdated launcher starts the game without multiplayer
             Value q = Value::object();
             q.set("text", Value::text("Launcher version " + g.newer + " is out. Multiplayer stays off until you update: "
                                       "press UPDATE (your saves and settings stay).\n\nPress OK to play without "
@@ -3027,8 +3190,10 @@ void play(std::function<void(bool)> done = nullptr) {
             follow_ini();   // reload first so a stale copy can't overwrite what the in-game menu saved
             Value all = Value::object();
             for (auto &f : g.ini_defaults.fields) all.set(f.first, g.ini.get(f.first) ? *g.ini.get(f.first) : f.second);
+            if (tlou() && text(all, "fps_limit") != "30") all.set("fps_limit", Value::text("60"));   // it runs at 60 at most
             save_ini(all);
             write_config();
+            if (tlou()) { start_game(done, ""); return; }   // no multiplayer files to put in place
             // each game's server files first (server_place_commands), then Uncharted 2's menu overlay (its multiplayer
             // needs update 1.02); both can take a moment: made in the background, then the game starts
             if (g.preparing) return;   // two presses, both past the questions
@@ -3049,8 +3214,14 @@ void play(std::function<void(bool)> done = nullptr) {
         };
         (*next)(0);
     };
-    if (is_game_dir(game_dir())) {
+    if (is_game_dir(play_dir())) {
         after_folder();
+        return;
+    }
+    if (tlou()) {
+        tell("info", "First, show the launcher where your The Last of Us Remastered game is: SETUP, The Last of Us Remastered.");
+        show_tab("setup", false);
+        fail();
         return;
     }
     ask("info", "First, show the launcher where your Uncharted: The Nathan Drake Collection game is: the CUSA02344 "
@@ -3081,7 +3252,7 @@ void poll_game() {
             if (line.compare(0, marker.size(), marker) == 0) {   // player picked a different title in the Collection menu
                 std::string exe = strip(line.substr(marker.size()));
                 exe = exe.substr(0, exe.find(' '));
-                const Value *other = game_by_exe(exe);
+                const Value *other = tlou() ? game_entry("tlou") : game_by_exe(exe);
                 set_status("Changing to " + (other ? text(*other, "name") : exe) + "...", "The Collection is launching another game.");
                 g.game_started = false;
             }
@@ -3102,8 +3273,9 @@ void finished_game(long long code, bool known) {
     Value state = Value::object();
     state.set("root", Value::text(g.root));
     state.set("data", Value::text(g.data));
-    state.set("game_dir", Value::text(game_dir()));
-    state.set("update_dir", Value::text(update_dir()));
+    state.set("game", Value::text(game_key()));
+    state.set("game_dir", Value::text(play_dir()));
+    state.set("update_dir", Value::text(play_update()));
     state.set("code", known ? Value::integer(code) : Value::null());
     state.set("stopping", Value::boolean(g.stopping));
     Value started;
@@ -3121,7 +3293,6 @@ void finished_game(long long code, bool known) {
 
 // ------------------------------------------------------------------------------------------------ games and tabs
 
-bool setup_complete();
 // until SETUP's steps are done only SETUP and LAUNCHER open (the side bar shows the others locked)
 
 // TROPHIES only reads the trophy files, so it opens before the setup as well
@@ -3130,7 +3301,16 @@ bool tab_locked(const std::string &name) {
            !setup_complete();
 }
 
+// the tabs whose settings are the Collection's alone, hidden while The Last of Us is selected
+bool tab_hidden(const std::string &name) {
+    if (!tlou()) return false;
+    for (const char *t : {"cheats", "experimental", "trophies", "u3mp", "multiplayer"})
+        if (name == t) return true;
+    return false;
+}
+
 void show_tab(std::string name, bool save) {
+    if (tab_hidden(name)) name = "overview";
     if (tab_locked(name)) name = "setup";
     if (name == "multiplayer" && game_key() != "u2") name = "u3mp";
     if (name == "u3mp" && game_key() == "u2") name = "multiplayer";
@@ -3140,13 +3320,14 @@ void show_tab(std::string name, bool save) {
 
 void select_game(std::string key, bool save) {
     if (!game_entry(key)) key = "u1";
-    const bool changed = key != game_key();
+    const bool changed = key != game_key(), other = (key == "tlou") != tlou();
     g.config.set("game", Value::text(key));
     if (save) write_config();
     if (changed) reload_ini();   // settings are per game, so load the new one's ini
     // the Multiplayer tab: Uncharted 2's while it is chosen, Uncharted 3's otherwise
     if (key == "u2" && g.tab == "u3mp") show_tab("multiplayer", false);
     if (key != "u2" && g.tab == "multiplayer") show_tab("u3mp", false);
+    if (other) show_tab(g.tab, false);   // The Last of Us and the Collection have their own setup and tabs
     gate();
     if (!g.playing) game_status();   // after gate: the new game's own update keeps PLAY off, or it is ready
 }
@@ -3176,7 +3357,7 @@ Value chrome() {
         e.set("name", Value::text(t[0]));
         e.set("label", Value::text(t[1]));
         const std::string name = t[0];
-        e.set("visible", Value::boolean(name == "u3mp" ? game_key() != "u2" : name == "multiplayer" ? game_key() == "u2" : true));
+        e.set("visible", Value::boolean(tab_hidden(name) ? false : name == "u3mp" ? game_key() != "u2" : name == "multiplayer" ? game_key() == "u2" : true));
         e.set("selected", Value::boolean(name == g.tab));
         e.set("locked", Value::boolean(tab_locked(name)));
         tabs.items.push_back(std::move(e));
@@ -3236,7 +3417,7 @@ Value chrome() {
     c.set("banner", banner);
     std::string hero;
     for (const char *pic : {"pic1.png", "pic0.png"}) {
-        const std::string path = join(join(game_dir(), "sce_sys"), pic);
+        const std::string path = join(join(play_dir(), "sce_sys"), pic);
         if (is_file(path)) { hero = path; break; }
     }
     c.set("hero", Value::text(hero));
@@ -4382,6 +4563,7 @@ Value overview_state() {
         names.items.push_back(std::move(e));
     }
     o.set("games", names);
+    o.set("tlou", Value::boolean(tlou_check().game.state == "ok"));   // a line of its own once it is set up
     return o;
 }
 
@@ -4463,8 +4645,9 @@ Value model() {
     native.set("ini", g.ini);
     native.set("gpu", gpu_state());
     native.set("specs", g.specs);
-    native.set("game_dir", Value::text(game_dir()));
-    native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game"}) + g.progress_game_dir + g.progress_update,
+    native.set("game_dir", Value::text(play_dir()));
+    native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game", "tlou_dir", "tlou_update_dir"}) + g.progress_game_dir +
+                                            g.progress_update + g_tlou.progress_game + g_tlou.progress_update + tlou_check().game.state,
                                 2000, [] { return tools_lines(); }));   // reads the games' param.sfo: not 5 times a second
     if (g.tab == "u3mp" || g.tab == "multiplayer") {
         Value mp = mp_state(g.tab);
@@ -4994,6 +5177,7 @@ void ps3pkg_start(const std::string &game, const std::string &elf, const std::st
 struct PkgInstall {
     bool busy = false;             // from the chosen file to the last message
     bool update = false;           // update 1.02, else the game
+    bool tlou = false;             // The Last of Us (its update is 1.11), else the Collection
     ProcessHandle proc = nullptr;
     std::string log, part, target;
     double total = 0;              // the size of the package's files
@@ -5002,6 +5186,7 @@ struct PkgInstall {
 
 struct PkgFacts {                  // what orbis says of a package
     bool readable = false, files = false, programs = false;   // programs: Uncharted 2's and 3's, only this game has both
+    bool tlou = false;             // The Last of Us Remastered's (TLOU_ONLY_HERE)
     std::string name, title, version, category;
     double bytes = 0;
 };
@@ -5035,6 +5220,7 @@ PkgFacts pkg_facts(const std::string &orbis, const std::string &pkg) {
             const std::string path = text(item, "path");
             u2 = u2 || path == "big2-ps4_Shipping.elf";
             u3 = u3 || path == "big3-ps4_Shipping.elf";
+            f.tlou = f.tlou || path == TLOU_ONLY_HERE;
             if (const Value *size = item.get("size")) f.bytes += size->kind == Value::Int ? (double)size->i : size->f;
         }
     f.programs = u2 && u3;
@@ -5061,7 +5247,11 @@ std::string in_gb(double bytes) {
     return b;
 }
 
-void pkg_install_line(const std::string &text) { (pkg_install.update ? g.progress_update : g.progress_game_dir) = text; }
+void pkg_install_line(const std::string &text) {
+    if (pkg_install.tlou) (pkg_install.update ? g_tlou.progress_update : g_tlou.progress_game) = text;
+    else (pkg_install.update ? g.progress_update : g.progress_game_dir) = text;
+}
+std::string pkg_install_game() { return pkg_install.tlou ? tlou_dir() : game_dir(); }   // the game an update belongs to
 void pkg_install_end(const char *kind, const std::string &message) {
     pkg_install_line("");
     pkg_install.busy = false;
@@ -5077,6 +5267,15 @@ std::string pkg_refused(const PkgFacts &f, bool update) {
                "FPKG), or the dumped folder itself.";
     const std::string what = (f.name.empty() ? std::string("another title") : f.name) + " (" + f.title + ")";
     const bool patch = f.category == "gp";
+    if (pkg_install.tlou) {
+        const std::string game = sfo_text(tlou_dir(), "TITLE_ID");
+        if (!update && patch) return "This package is an update (" + what + ", version " + f.version + "), not the game. Install the game first.";
+        if (!update) return f.tlou ? "" : "This package is " + what + ", not The Last of Us Remastered.";
+        if (f.title != game) return "This package is " + what + ", but your game is " + game + ": use the update of the same region.";
+        if (!patch) return "This package is the game itself, not its update. Pick the package of update 1.11.";
+        if (f.version != "01.11") return "This update is version " + f.version + "; the launcher knows update 1.11.";
+        return "";
+    }
     if (!update) {
         if (patch) return "This package is an update (" + what + ", version " + f.version + "), not the game. Install the "
                           "game first; update 1.02 has its own button: step 1 on a Multiplayer tab.";
@@ -5091,6 +5290,34 @@ std::string pkg_refused(const PkgFacts &f, bool update) {
     return "";
 }
 
+// The Last of Us: this folder is its game, or its update, from now on
+void tlou_use(const std::string &folder, bool update) {
+    change_config(update ? "tlou_update_dir" : "tlou_dir", Value::text(folder));
+    if (!update && g.wine) {
+        const std::string here = sys("unix_path", folder);
+        change_config("tlou_dir_unix", here.empty() ? Value::null() : Value::text(here));
+    }
+    tlou_check();
+    g_tlou.at = 0;   // the next look sees the update as well
+}
+void tlou_choose(bool update) {
+    if (g.playing) return tell("warning", "Please close the game first.");
+    const std::string dir = tlou_dir();
+    if (update && !is_game_dir(dir)) return tell("warning", "Set the game folder first (Change game folder).");
+    ask_path("directory", update ? "Pick the unpacked update 1.11 folder of The Last of Us Remastered"
+                                 : "Pick The Last of Us Remastered's folder (it contains eboot.bin and sce_sys)",
+             dir.empty() ? "" : parent_of(dir), array(), [update, dir](const Value &a) {
+        if (text(&a).empty()) return;
+        std::string folder = as_path(text(&a));
+        if (!is_game_dir(folder) && is_game_dir(join(folder, "uroot"))) folder = join(folder, "uroot");
+        if (!is_game_dir(folder)) return tell("error", "eboot.bin and sce_sys/param.sfo are not in that folder.\n\nPick the top folder of the " +
+                                                           std::string(update ? "update." : "game."));
+        if (!update && !is_tlou_dir(folder)) return tell("error", "That folder is not The Last of Us Remastered, or its dump is incomplete.");
+        if (update && folder == dir) return tell("error", "That is the game folder itself, not its update.");
+        tlou_use(folder, update);
+    });
+}
+
 // all files are there: the folder gets its name and is used like a chosen one
 void pkg_install_finish() {
     PkgInstall &p = pkg_install;
@@ -5101,6 +5328,11 @@ void pkg_install_finish() {
     if (!is_game_dir(p.target))
         return pkg_install_end("error", "The package is unpacked to " + p.target + ", but eboot.bin and sce_sys/param.sfo are not "
                                         "in it, so it can't be used.");
+    if (p.tlou) {
+        tlou_use(p.target, p.update);
+        return pkg_install_end("info", (p.update ? "Update 1.11 is unpacked and will be used from now on:\n" : "The game is unpacked to:\n") +
+                                           p.target + "\n\nThe package is not needed any more.");
+    }
     if (!p.update) {
         change_config("game_dir", Value::text(p.target));
         if (g.wine) {
@@ -5168,27 +5400,29 @@ void pkg_install_unpack(const std::string &pkg, const PkgFacts &f, const std::st
     pkg_install_line("Unpacking the package ...");
 }
 
-void pkg_install_start(bool update) {
+void pkg_install_start(bool update, bool for_tlou = false) {
     PkgInstall &p = pkg_install;
     if (p.busy) return tell("info", "A package is being unpacked already: wait until it has finished.");
     if (g.playing) return tell("warning", "Please close the game first.");
-    if (update && !is_game_dir(game_dir())) return tell("warning", "Set the game folder first (SETUP).");
+    if (update && !is_game_dir(for_tlou ? tlou_dir() : game_dir())) return tell("warning", "Set the game folder first (SETUP).");
     if (!is_file(orbis_program())) return tell("info", "The package tool (orbis) is not in this launcher package.");
     Value types = array();
     types.items = {pair("PS4 package", "*.pkg"), pair("All files", "*")};
-    ask_path("open", update ? "Pick the package of your own update 1.02 dump" : "Pick the package of your own game dump", "", types,
-             [update](const Value &a) {
+    ask_path("open", update ? for_tlou ? "Pick the package of your own update 1.11 dump" : "Pick the package of your own update 1.02 dump"
+                            : "Pick the package of your own game dump", "", types,
+             [update, for_tlou](const Value &a) {
         const std::string pkg = as_path(text(&a));
         if (text(&a).empty() || pkg_install.busy) return;
         pkg_install.busy = true;
         pkg_install.update = update;
+        pkg_install.tlou = for_tlou;
         pkg_install_line("Reading the package ...");
         auto facts = std::make_shared<PkgFacts>();
         background([facts, pkg, orbis = orbis_program()]() { *facts = pkg_facts(orbis, pkg); }, [facts, pkg, update]() {
             const std::string why = pkg_refused(*facts, update);
             if (!why.empty()) return pkg_install_end("error", why);
             ask_path("directory", "Pick where to unpack it (" + in_gb(facts->bytes) + "): the folder " + facts->title +
-                                      (update ? "-update" : "") + " is made there", parent_of(update ? game_dir() : pkg), array(),
+                                      (update ? "-update" : "") + " is made there", parent_of(update ? pkg_install_game() : pkg), array(),
                      [facts, pkg](const Value &where) {
                 if (text(&where).empty()) {
                     pkg_install_line("");
@@ -5237,6 +5471,15 @@ Value pkg_model() {
 bool pkg_call(const std::string &name, const Value &v) {
     if (name == "ps4pkg") return ps4pkg_make(), true;
     if (name == "install_game_pkg" || name == "install_update_pkg") return pkg_install_start(name == "install_update_pkg"), true;
+    // SETUP's section of The Last of Us
+    if (name == "tlou_game_pkg" || name == "tlou_update_pkg") return pkg_install_start(name == "tlou_update_pkg", true), true;
+    if (name == "tlou_game_dir" || name == "tlou_update_dir") return tlou_choose(name == "tlou_update_dir"), true;
+    if (name == "tlou_check") {
+        if (!is_tlou_dir(tlou_dir())) return tell("warning", "Set the game folder first (Change game folder)."), true;
+        g_tlou.tell_result = true;
+        tlou_check(true);
+        return true;
+    }
     if (name.compare(0, 7, "ps4pkg_") == 0) {
         const size_t cut = name.rfind('_');
         const std::string key = name.substr(7, cut - 7), what = name.substr(cut + 1);
@@ -5513,7 +5756,7 @@ void every(long long ms, Fn fn) {   // a repeating timer
 // key of probe-<game>.ini, defaults included) and the online section's settings ("online": u3-online.json as it is:
 // the accounts; passwords and tokens stay the Windows-encrypted blobs that file holds). The
 // game and the online program keep reading their own files; a missing one is made again from this record.
-const char *const RECORD_GAMES[] = {"u1", "u2", "u3"};
+const char *const RECORD_GAMES[] = {"u1", "u2", "u3", "tlou"};
 std::string online_settings_file() { return join(g.user_dir, "u3-online.json"); }
 long long g_record_seen = -2;   // the sum of the recorded files' times when they were last recorded
 
@@ -5707,7 +5950,7 @@ void prune_logs() {
     prune_old_logs(u3 / L"recipe" / L"_recipe", L"log.", L".txt");
     prune_old_logs(u2, L"import.", L".log");
     prune_old_logs(u2, L"launcher-run.", L".log");
-    for (const wchar_t *game : {L"uncharted", L"big2-ps4_Shipping", L"big3-ps4_Shipping"}) {
+    for (const wchar_t *game : {L"uncharted", L"big2-ps4_Shipping", L"big3-ps4_Shipping", L"tlou"}) {
         const fs::path dir = port::path(wide(g.data)) / L"analysis" / game;
         prune_old_logs(dir / L"attempts", L"", L"");
         prune_old_logs(dir, L"hang-", L".txt");
