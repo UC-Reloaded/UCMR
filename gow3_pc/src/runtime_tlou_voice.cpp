@@ -39,6 +39,11 @@ Port *port_at(uint32_t id) {
     return found == ports.end() ? nullptr : &found->second;
 }
 
+/* The game silences a player with the mark or, on the other team, with volume 0. */
+void silence(const Port &port) {
+    const bool quiet = port.muted || port.volume <= 0;
+    if (port.player >= 0 && (audio().muted(port.player) != 0) != quiet) audio().set_muted(port.player, quiet);
+}
 ABI int32_t voice_init(const void *, uint32_t) {
     launcher_volume = audio().volume();
     return 0;
@@ -63,7 +68,7 @@ ABI int32_t voice_create(uint32_t *id, const PortSettings *settings) {
         const auto place = std::find(used.begin(), used.end(), false);
         if (place != used.end()) port.player = static_cast<int>(place - used.begin());
     }
-    if (port.player >= 0) audio().set_muted(port.player, port.muted);
+    silence(port);
     *id = ++last;
     ports.emplace(*id, std::move(port));
     return 0;
@@ -141,21 +146,20 @@ ABI int32_t voice_write(uint32_t id, const void *data, uint32_t *size, int16_t) 
     });
     return 0;
 }
-void mute(Port &port, bool on) {
-    if (port.muted == on) return;
-    port.muted = on;
-    if (port.player >= 0) audio().set_muted(port.player, on);
-}
 ABI int32_t voice_set_mute(uint32_t id, bool on) {
     const std::lock_guard<std::mutex> lock(voice_lock);
     Port *port = port_at(id);
     if (!port) return kNoPort;
-    mute(*port, on);
+    port->muted = on;
+    silence(*port);
     return 0;
 }
 ABI int32_t voice_set_mute_all(bool on) {
     const std::lock_guard<std::mutex> lock(voice_lock);
-    for (auto &[id, port] : ports) mute(port, on);
+    for (auto &[id, port] : ports) {
+        port.muted = on;
+        silence(port);
+    }
     return 0;
 }
 ABI int32_t voice_get_mute(uint32_t id, bool *on) {
@@ -171,6 +175,7 @@ ABI int32_t voice_set_volume(uint32_t id, float volume) {
     Port *port = port_at(id);
     if (!port) return kNoPort;
     port->volume = volume;
+    silence(*port);
     if (port->type == kHeadset) audio().set_volume(launcher_volume * volume);
     return 0;
 }
