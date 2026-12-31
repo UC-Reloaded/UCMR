@@ -12,6 +12,8 @@ namespace tlou {
 // The online library is there and the launcher is signed in to RPCN; otherwise the game stays offline as before.
 bool online_enabled();
 void online_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
+// The game speaks the PS3 version's message numbers (runtime_tlou_fixes.cpp), so its rooms are shared with PS3s.
+extern bool crossplay;
 
 // Everything below is used with `online_lock` held; `online_changed` wakes waiting reads.
 extern std::mutex online_lock;

@@ -7,6 +7,7 @@
 #include "tlou/online.h"
 #include "tlou/psarc.h"
 #include "u2mp/online_link.h"
+#include <miniz.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -462,7 +463,11 @@ std::optional<fs::path> settings_file(const std::string &url) {
     const auto from = [](const char *archive, const std::string &entry) -> std::optional<std::string> {
         char path[4096];
         if (runtime_file_translate(archive, path, sizeof path) != 0) return std::nullopt;
-        return Psarc(fs::path(path)).read(entry);
+        return Psarc(fs::path(path), [](const std::string &packed, std::string &plain) {
+            auto size = static_cast<mz_ulong>(plain.size());
+            return mz_uncompress(reinterpret_cast<unsigned char *>(plain.data()), &size, reinterpret_cast<const unsigned char *>(packed.data()),
+                                 static_cast<mz_ulong>(packed.size())) == MZ_OK && size == plain.size();
+        }).read(entry);
     };
     auto data = from("/app0/patch.psarc", "build/ps4/main/bin/" + name);
     if (!data) data = from("/app0/build/ps4/main/bin.psarc", name);

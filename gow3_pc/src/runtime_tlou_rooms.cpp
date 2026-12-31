@@ -3,6 +3,7 @@
  * rooms, and RPCN's answers and news become the server's messages. Ids of rooms and members are RPCN's own. */
 #include "runtime.h"
 #include "tlou/online.h"
+#include "tlou/session.h"
 #include "u2mp/online_link.h"
 #include <algorithm>
 #include <array>
@@ -19,42 +20,15 @@
 namespace tlou {
 std::mutex online_lock;
 std::condition_variable online_changed;
+bool crossplay;
 
 namespace {
 namespace link = u2mp::online_link;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-constexpr char kCommunicationId[] = "NPWR06418_00";
-constexpr uint16_t kControlPort = 2; /* virtual ports between players: 1 the game's, 2 ours */
-
-/* ---- the session messages: numbers and sizes ---- */
-enum Message : uint32_t {
-    kHello = 0x12d, kHelloAnswer, kCreate, kJoin, kJoined, kMemberJoined, kLeave, kMemberLeft, kSearch, kFound, kKick,
-    kKicked, kDestroyed, kSetMemberData, kMemberData, kPromote, kOwner, kSetAttributes, kAttributes, kSetFlags, kFlags,
-    kHostRank, kSetName, kName, kPing, kHelloDone
-};
-constexpr size_t kNameSize = 0x80, kMemberDataSize = 0x40, kMemberSize = 0x68, kRowSize = 0x38;
-constexpr uint16_t kPrivateLevel = 0xffff; /* the level of a room nobody may find: a party */
-
-/* Size of a message from the game, 0: more bytes needed to tell, -1: not a message it sends. */
-int message_size(const std::string &bytes) {
-    if (bytes.size() < 4) return 0;
-    const auto *at = reinterpret_cast<const uint8_t *>(bytes.data());
-    switch (be(at, 4)) {
-    case kHello: return 0x30;
-    case kCreate: return 0xe8;
-    case kJoin: return 0x58;
-    case kLeave: case kKick: case kPromote: case kSetAttributes: case kSetFlags: return 0x10;
-    case kSearch: return 0x24;
-    case kSetMemberData: return 0x50;
-    case kHostRank: return bytes.size() < 6 ? 0 : 0x10 + 2 * static_cast<int>(be(at + 4, 2));
-    case kSetName: return 0x90;
-    case kPing: return 4;
-    case kHelloDone: return 8;
-    default: return -1;
-    }
-}
+/* A kind both 1.11 versions of the game give the same room, once this one speaks PS3's message numbers. */
+uint32_t kind(uint32_t own) { return crossplay ? shared_kind(own) : own; }
 
 /* A message to the game: a number and zeros, then its fields. */
 struct Out {
@@ -65,33 +39,27 @@ struct Out {
     Out &room(size_t at, uint64_t id) { return raw(at, &id, 8); }
 };
 
-/* ---- what a room keeps at RPCN ---- */
-enum : uint16_t { /* searchable numbers */
-    kPoolAttribute = 0x4c, kKindAttribute = 0x4d, kLevelAttribute = 0x4e, kFlagsAttribute = 0x4f, kPacksAttribute = 0x50,
-    kSharedAttribute = 0x57 /* the members' block below */
-};
 /* What every member sees besides the members themselves. */
 struct Shared {
     std::array<char, kNameSize> name{};
     uint16_t flags = 0, owner = 0; /* owner: 0 the RPCN room's, else the member it was handed to */
     uint8_t attributes = 0;
 
-    static constexpr size_t kSize = kNameSize + 5;
-    std::array<uint8_t, kSize> pack() const {
-        std::array<uint8_t, kSize> out{};
+    std::array<uint8_t, kSharedSize> pack() const {
+        std::array<uint8_t, kSharedSize> out{};
         std::memcpy(out.data(), name.data(), kNameSize);
-        put_be(&out[kNameSize], flags, 2);
-        put_be(&out[kNameSize + 2], owner, 2);
-        out[kNameSize + 4] = attributes;
+        put_be(&out[kSharedFlags], flags, 2);
+        put_be(&out[kSharedOwner], owner, 2);
+        out[kSharedAttributes] = attributes;
         return out;
     }
     void unpack(const uint8_t *in, uint32_t size) {
-        if (size < kSize) return;
+        if (size < kSharedSize) return;
         std::memcpy(name.data(), in, kNameSize);
         name.back() = 0;
-        flags = static_cast<uint16_t>(be(in + kNameSize, 2));
-        owner = static_cast<uint16_t>(be(in + kNameSize + 2, 2));
-        attributes = in[kNameSize + 4];
+        flags = static_cast<uint16_t>(be(in + kSharedFlags, 2));
+        owner = static_cast<uint16_t>(be(in + kSharedOwner, 2));
+        attributes = in[kSharedAttributes];
     }
 };
 struct Room {
@@ -219,15 +187,13 @@ void set_succession(uint64_t id, Room &room, std::vector<uint16_t> order) {
 /* ---- what RPCN has no request for goes from player to player: "leave the room", and changes by an owner that the RPCN
  * room does not belong to. Sent a few times (datagrams get lost); each carries a number, so an old one changes nothing. */
 struct Control {
-    static constexpr size_t kSize = 0x18 + kNameSize;
     std::string npid;
     uint64_t room;
     uint8_t what;
-    std::array<uint8_t, kSize> bytes;
-    int left = 20;
+    std::array<uint8_t, kControlSize> bytes;
+    int left = kControlSends;
     Clock::time_point next{};
 };
-constexpr char kControlMark[] = {'T', 'L', 'R', '1'};
 std::vector<Control> controls;
 std::map<std::string, uint32_t> last_control; /* by sender and kind */
 uint32_t control_number;
@@ -252,9 +218,9 @@ void send_controls() {
     const auto now = Clock::now();
     for (Control &control : controls) {
         if (now < control.next) continue;
-        control.next = now + milliseconds(100);
+        control.next = now + milliseconds(kControlEveryMs);
         --control.left;
-        link::send(control.npid.c_str(), kControlPort, kControlPort, control.bytes.data(), Control::kSize);
+        link::send(control.npid.c_str(), kControlPort, kControlPort, control.bytes.data(), kControlSize);
     }
     controls.erase(std::remove_if(controls.begin(), controls.end(), [](const Control &c) { return c.left <= 0; }), controls.end());
 }
@@ -284,7 +250,7 @@ void receive_controls() {
     std::array<uint8_t, 1500> bytes;
     char from[20];
     for (int size; (size = link::recv(kControlPort, bytes.data(), bytes.size(), from)) != 0;) {
-        if (size != static_cast<int>(Control::kSize) || std::memcmp(bytes.data(), kControlMark, 4)) {
+        if (size != static_cast<int>(kControlSize) || std::memcmp(bytes.data(), kControlMark, 4)) {
             if (size < 0) return;
             continue;
         }
@@ -299,7 +265,7 @@ void receive_controls() {
         if (found == rooms.end()) continue;
         Room &room = found->second;
         if (room.name_of(room.owner()) != from && room.name_of(room.link_owner) != from) continue; /* only its owner may */
-        bytes[Control::kSize - 1] = 0;
+        bytes[kControlSize - 1] = 0;
         if (what == kKick) {
             online_log("room %016llx: removed by its owner", static_cast<unsigned long long>(id));
             send(Out(kKicked, 0x10).room(8, id));
@@ -325,7 +291,7 @@ void create_room(const std::string &message) {
     shared.attributes = at[0x27];
     const auto block = shared.pack();
     const U2oAttr attributes[] = {
-        {kPoolAttribute, 0, be(at + 0xc, 4), nullptr}, {kKindAttribute, 0, be(at + 0x14, 4), nullptr},
+        {kPoolAttribute, 0, be(at + 0xc, 4), nullptr}, {kKindAttribute, 0, kind(be(at + 0x14, 4)), nullptr},
         {kLevelAttribute, 0, be(at + 0x1c, 2), nullptr}, {kFlagsAttribute, 0, 0, nullptr},
         {kPacksAttribute, 0, be(at + 0x10, 4), nullptr},
         {kSharedAttribute, static_cast<uint16_t>(block.size()), 0, block.data()},
@@ -349,7 +315,7 @@ void search_rooms(const std::string &message) {
     const auto filter = [&search](uint8_t op, uint16_t id, uint32_t value) { search.ints[search.int_count++] = {op, 0, id, value}; };
     enum : uint8_t { kEqual = 1, kDifferent = 2, kAtMost = 4, kAtLeast = 6 };
     filter(kEqual, kPoolAttribute, be(at + 0xc, 4));
-    filter(kEqual, kKindAttribute, be(at + 0x10, 4));
+    filter(kEqual, kKindAttribute, kind(be(at + 0x10, 4)));
     filter(kDifferent, kLevelAttribute, kPrivateLevel);
     if (lowest || highest) {
         filter(kAtLeast, kLevelAttribute, lowest);
@@ -626,7 +592,7 @@ void rooms_input(Connection &connection) {
     if (server && server != &connection) rooms_closed(*server);
     server = &connection;
     for (;;) {
-        const int size = message_size(connection.from_game);
+        const int size = message_size(reinterpret_cast<const uint8_t *>(connection.from_game.data()), connection.from_game.size());
         if (size < 0) {
             online_log("session server: unknown message %02x%02x%02x%02x", static_cast<uint8_t>(connection.from_game[0]),
                        static_cast<uint8_t>(connection.from_game[1]), static_cast<uint8_t>(connection.from_game[2]),

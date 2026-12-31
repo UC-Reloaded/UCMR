@@ -1,6 +1,6 @@
-/* Reads one file out of an archive of the player's own game (.psarc). */
+/* Reads one file out of an archive of the player's own game (.psarc). C++17: the PS3 package maker uses it too, and each
+ * program brings its own zlib. */
 #pragma once
-#include <miniz.h>
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
@@ -14,9 +14,11 @@ namespace tlou {
 
 class Psarc {
 public:
-    explicit Psarc(const std::filesystem::path &path) : file_(path, std::ios::binary) {
+    /* Unpacks a zlib stream into exactly the size `plain` has; false: it is broken. */
+    using Unzip = bool (*)(const std::string &packed, std::string &plain);
+    Psarc(const std::filesystem::path &path, Unzip unzip) : unzip_(unzip), file_(path, std::ios::binary) {
         const std::string head = bytes(0, 32);
-        if (head.size() != 32 || !head.starts_with("PSAR")) return;
+        if (head.size() != 32 || head.compare(0, 4, "PSAR")) return;
         const uint64_t contents = number(head, 12, 4), entry = number(head, 16, 4), count = number(head, 20, 4);
         block_ = number(head, 24, 4);
         if (contents > 64 << 20 || entry != kEntry || !block_ || block_ > 16 << 20 || 32 + count * kEntry > contents) return;
@@ -68,14 +70,13 @@ private:
             offset += stored, ++block;
             if (part.size() == plain) { all += part; continue; } /* a block that did not get smaller is stored as it is */
             std::string room(plain, '\0');
-            mz_ulong got = static_cast<mz_ulong>(plain);
-            if (mz_uncompress(reinterpret_cast<unsigned char *>(room.data()), &got, reinterpret_cast<const unsigned char *>(part.data()),
-                              static_cast<mz_ulong>(part.size())) != MZ_OK || got != plain) return std::nullopt;
+            if (!unzip_(part, room)) return std::nullopt;
             all += room;
         }
         return all;
     }
 
+    Unzip unzip_;
     std::ifstream file_;
     uint64_t block_ = 0;
     std::vector<uint64_t> blocks_;
