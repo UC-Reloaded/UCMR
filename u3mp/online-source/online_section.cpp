@@ -580,10 +580,11 @@ Account *find_account(const std::string &id) {
     auto it = g.accounts.find(id);
     return it == g.accounts.end() ? nullptr : it->second.get();
 }
-bool in_use(const Account &a) {
-    return std::any_of(std::begin(GAMES), std::end(GAMES), [&](const char *game) { return a.id == id_of(game); });
-}
 bool in_use_by_uncharted(const Account &a) { return a.id == id_of("u3") || a.id == id_of("u2"); }
+// The Last of Us counts once it was chosen: until then its default pick keeps no login signed in
+bool in_use(const Account &a) {
+    return in_use_by_uncharted(a) || ((g.tlou_started || chosen_game == "tlou") && a.id == id_of("tlou"));
+}
 bool same_account() { return id_of("u3") == id_of("u2"); }
 // the login Uncharted 3 signs in with by itself (without a relay): its own pick
 std::string u3_self_login() { return picked_user(g.settings, "u3", g.default_key); }
