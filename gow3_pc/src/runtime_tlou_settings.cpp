@@ -207,7 +207,7 @@ void complete_menus(Pointer quick_page) {
 constexpr size_t kModel = 0x20, kHeldLike = 0x98; /* texts in a weapon's data */
 constexpr int kDevHeap = 8;                       /* the number of "Dev Mem" */
 std::map<uint32_t, std::string> weapon_names;
-Action games_upgrades;
+Action games_upgrades, games_weapon;
 
 /* The game frees a row's or page's label with it, so each one gets its own copy in the game's memory. */
 void set_label(Pointer of, const std::string &text) {
@@ -250,19 +250,52 @@ void name_weapons() { /* once a game is loaded: its data is not there before */
 
 ABI bool no_action(unsigned char *, int) { return true; }
 
+/* for the pages the game builds and frees itself, so their rows are in its memory too */
+void add_game_row(Pointer page, const char *label, Action action, void *value) {
+    use_heap(&kDevHeap, "", 0, "");
+    if (unsigned char *const row = allocate(kRowSize)) {
+        make_row(row, label, action, value, 0);
+        add_row(page, row);
+    }
+    use_heap_before();
+}
+
+/* an upgrade's row: a click starts to edit it, left and right change its level. Its action gets the new level. */
+constexpr size_t kSetLevel = 0x98, kLevel = 0xA0, kHighest = 0xAC;
+using SetLevel = int(ABI *)(unsigned char *row, int event, int level);
+
+ABI bool highest_levels(unsigned char *own, int event) {
+    if (event != kPressed) return true;
+    for (Pointer row = field<Pointer>(field<Pointer>(own, kValue), kFirstRow); row; row = field<Pointer>(row, kNext)) {
+        const auto set_level = field<SetLevel>(row, kSetLevel);
+        if (row == own || !set_level) continue;
+        const int level = set_level(row, kPressed, field<int>(row, kHighest));
+        std::memcpy(row + kLevel, &level, sizeof level);
+    }
+    return true;
+}
+
 /* A page without rows cannot be left again, so it gets one that says why it is empty. */
+ABI bool open_weapon(unsigned char *row, int event) {
+    const bool result = games_weapon(row, event);
+    const Pointer page = field<Pointer>(row, kOpens);
+    if (event != kPressed || !page) return result;
+    if (field<Pointer>(page, kFirstRow)) add_game_row(page, "Set All to Maximum", highest_levels, page);
+    else add_game_row(page, "This weapon has no upgrades", no_action, nullptr);
+    return result;
+}
+
 ABI bool open_upgrades(unsigned char *row, int event) {
     const bool result = games_upgrades(row, event);
     const Pointer page = field<Pointer>(row, kOpens);
     if (event != kPressed || !page) return result;
     label_weapons(page, &kDevHeap);
-    if (!field<Pointer>(page, kFirstRow)) { /* the game frees this page's rows, so this one is allocated by the game too */
-        use_heap(&kDevHeap, "", 0, "");
-        unsigned char *const hint = allocate(kRowSize);
-        make_row(hint, "The player has no weapons", no_action, nullptr, 0);
-        add_row(page, hint);
-        use_heap_before();
+    for (Pointer weapon = field<Pointer>(page, kFirstRow); weapon; weapon = field<Pointer>(weapon, kNext)) {
+        games_weapon = field<Action>(weapon, kAction);
+        const Action ours = open_weapon;
+        if (games_weapon) std::memcpy(weapon + kAction, &ours, sizeof ours);
     }
+    if (!field<Pointer>(page, kFirstRow)) add_game_row(page, "The player has no weapons", no_action, nullptr);
     return result;
 }
 
