@@ -156,6 +156,35 @@ const char *find_menu_parts(unsigned char *image, uint64_t size) {
     return nullptr;
 }
 
+using WeaponData = unsigned char *(ABI *)(uint32_t weapon);
+WeaponData weapon_data; /* looks up a weapon's data */
+
+/* The action that gives a weapon first loads what the weapon needs. One of those names is empty in the game sold in
+ * shops, and it gave up because nothing was loaded under it; the empty name is left out here. */
+const char *repair_giving(unsigned char *image, uint64_t size) {
+    unsigned char *at = takes_text(image, size, "Give Player Weapon"), *action = nullptr;
+    for (const unsigned char *const end = at + 0x80; at && at < end && !action; ++at) /* lea r13,[the action] */
+        if (!std::memcmp(at, "\x4C\x8D\x2D", 3) && !std::memcmp(target(at + 3), "\x55\x48\x89\xE5", 4)) action = target(at + 3);
+    if (!action) return "the action was not found";
+    const auto within = [&](const unsigned char *to) { return to >= image && to < image + size; };
+    const auto next = [&](unsigned char *from, std::string_view bytes) -> unsigned char * {
+        const size_t found = std::string_view(reinterpret_cast<const char *>(from), 0x28).find(bytes);
+        return found == std::string_view::npos ? nullptr : from + found;
+    };
+    unsigned char *load = nullptr, *check = nullptr, *look_up = nullptr;
+    for (unsigned char *b = action; b < action + 0x200; ++b) {
+        if (!look_up && !std::memcmp(b, "\x44\x89\xF7\xE8", 4)) look_up = b + 4; /* mov edi,r14d (the weapon); call */
+        if (std::memcmp(b, "\x48\x8D", 2) || (b[2] != 0x35 && b[2] != 0x3D) || !within(target(b + 3)) || *target(b + 3)) continue;
+        if (b[2] == 0x35 && !load) load = next(b + 7, "\xE8");                         /* lea rsi,[""]; ... call load */
+        if (b[2] == 0x3D && !check) check = next(b + 7, std::string_view("\x84\xC0\x0F\x84", 4)); /* lea rdi,[""]; ... is it loaded? */
+    }
+    if (!load || !check || !look_up) return "its parts were not found";
+    std::memset(load, 0x90, 5);
+    std::memset(check + 2, 0x90, 6);
+    weapon_data = reinterpret_cast<WeaponData>(target(look_up));
+    return nullptr;
+}
+
 ABI bool unlock_trophies(unsigned char *, int event) {
     if (event == kPressed) runtime_trophies_unlock_all();
     return true;
@@ -177,7 +206,6 @@ void complete_menus(Pointer quick_page) {
  * model it uses, so that is its name here. */
 constexpr size_t kModel = 0x20, kHeldLike = 0x98; /* texts in a weapon's data */
 constexpr int kDevHeap = 8;                       /* the number of "Dev Mem" */
-using WeaponData = unsigned char *(ABI *)(uint32_t weapon);
 std::map<uint32_t, std::string> weapon_names;
 Action games_upgrades;
 
@@ -203,20 +231,13 @@ void label_weapons(Pointer page, const int *heap) {
 
 void name_weapons() { /* once a game is loaded: its data is not there before */
     const auto give = rows.find("Quick/Give Player Weapon...");
-    if (!weapon_names.empty() || give == rows.end()) return;
+    if (!weapon_data || !weapon_names.empty() || give == rows.end()) return;
     const Pointer page = field<Pointer>(give->second, kOpens);
-    WeaponData data = nullptr;
     std::map<std::string, int> used;
     for (Pointer row = field<Pointer>(page, kFirstRow); row; row = field<Pointer>(row, kNext)) {
         const auto id = field<uint32_t>(row, kValue);
         if (!id || !text_of(field<Pointer>(row, kLabel)).empty()) continue; /* dividers have no weapon */
-        if (!data) { /* the row's action begins with: mov edi,r14d (the weapon); call the look-up of its data */
-            const Pointer action = field<Pointer>(row, kAction);
-            for (int at = 0; action && at < 0x80 && !data; ++at)
-                if (!std::memcmp(action + at, "\x44\x89\xF7\xE8", 4)) data = reinterpret_cast<WeaponData>(target(action + at + 4));
-            if (!data) return;
-        }
-        const Pointer weapon = data(id);
+        const Pointer weapon = weapon_data(id);
         if (!weapon) continue;
         std::string name = text_of(field<Pointer>(weapon, kModel));
         if (name.empty() || name == "none" || name == "NO_ART_GROUP") name = text_of(field<Pointer>(weapon, kHeldLike));
@@ -457,6 +478,8 @@ void runtime_tlou_settings_install(unsigned char *image, uint64_t size) {
     std::printf("The Last of Us: cheats, game speeds and debug menus: %s\n", why ? why : "ready");
     why = find_menu_parts(image, size);
     std::printf("The Last of Us: weapons and upgrades in the debug menus: %s\n", why ? why : "ready");
+    why = repair_giving(image, size);
+    std::printf("The Last of Us: giving weapons in the debug menus: %s\n", why ? why : "ready");
     unsigned width = 0, height = 0;
     const char *wanted = std::getenv("UNCHARTED_TLOU_SIZE");
     if (wanted && std::sscanf(wanted, "%ux%u", &width, &height) == 2 && !(width == 1920 && height == 1080)) {
