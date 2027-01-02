@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -135,6 +137,10 @@ struct Buffer {
     bool is_coherent{};
     bool is_cached{}; ///< gow3: host reads of the mapping are cached (not write-combined)
     MemoryType mem_type{MemoryType::DeviceLocal};
+    /// gow3 30 Dec 2026: the scheduler tick up to which the GPU may use each UsePageBits page of a
+    /// CPU-mappable arena (BufferCache::NoteArenaUse); null for every other buffer.
+    static constexpr u32 UsePageBits = 12;
+    std::unique_ptr<std::atomic<u64>[]> use_ticks;
     UniqueBuffer buffer;
 };
 

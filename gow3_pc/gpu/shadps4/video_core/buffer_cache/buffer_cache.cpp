@@ -3735,7 +3735,8 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     if (static_range == 2) {
         // Uploaded before and clean since (no CPU write): resident, nothing to synchronize.
         const u64 first_block = device_addr >> block_shift;
-        const auto* arena = GetArena(first_block, (device_addr + size - 1) >> block_shift);
+        const auto* arena = GetArena(first_block, (device_addr + size - 1) >> block_shift, false);
+        NoteArenaUse(arena, device_addr, size);
         return {arena, arena->Offset(device_addr)};
     }
     if (static_range == 0) {
@@ -3854,7 +3855,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     }
     const u64 first_block = device_addr >> block_shift;
     const u64 last_block = (device_addr + size - 1) >> block_shift;
-    const auto* arena = GetArena(first_block, last_block);
+    const auto* arena = GetArena(first_block, last_block, false);
     EnsureResident(arena, first_block, last_block);
     const u64 uploaded_before = Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed);
     // gow3 22 Dec 2026: a written range whose pages all hold GPU data and no CPU write since has
@@ -3873,6 +3874,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         Gow3Ab::Checked(Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed) ==
                         uploaded_before);
     }
+    NoteArenaUse(arena, device_addr, size); // after the uploads, which ask who used it before
     if (stats) {
         auto& region = Stats().regions[RegionKey(device_addr)];
         ++region.arena_count;
@@ -3991,6 +3993,7 @@ void BufferCache::SynchronizeDmaBuffers() {
         const VAddr device_addr = range.start << block_shift;
         const u64 size = (range.end - range.start) << block_shift;
         SynchronizeMemory(address_space[page], device_addr, size, false, false);
+        NoteArenaUse(address_space[page], device_addr, size);
     }
 }
 
@@ -4014,16 +4017,22 @@ void BufferCache::SynchronizeDmaRange(VAddr address, u64 size) {
             if (const auto* arena = address_space[page]) {
                 SynchronizeMemory(arena, block << block_shift,
                                   static_cast<u32>((stop - block) << block_shift), false, false);
+                NoteArenaUse(arena, block << block_shift, (stop - block) << block_shift);
             }
             block = stop;
         }
     });
 }
 
-const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block, bool note_use) {
     TouchArenaWindows(first_block, last_block);
     if (!sparse_arenas) {
-        return GetFullArena(first_block, last_block);
+        const auto* arena = GetFullArena(first_block, last_block);
+        if (note_use) {
+            NoteArenaUse(arena, first_block << block_shift,
+                         (last_block - first_block + 1) << block_shift);
+        }
+        return arena;
     }
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
     const u64 last_page = last_block >> blocks_per_arena_page_shift;
@@ -4111,10 +4120,14 @@ const Buffer* BufferCache::GetFullArena(u64 first_block, u64 last_block) {
             hi = std::max(hi, (arena->cpu_addr + arena->size_bytes) >> arena_page_bits);
         }
     }
-    const Buffer* arena = &arenas.emplace_back(instance, lo << arena_page_bits,
-                                               (hi - lo) << arena_page_bits,
-                                               MemoryType::DeviceLocal, "Buffer arena",
-                                               arena_memory_type_index, arena_host_mapped);
+    Buffer* arena = &arenas.emplace_back(instance, lo << arena_page_bits,
+                                         (hi - lo) << arena_page_bits,
+                                         MemoryType::DeviceLocal, "Buffer arena",
+                                         arena_memory_type_index, arena_host_mapped);
+    if (arena->is_cached && arena->is_coherent && !arena->mapped_data.empty()) {
+        arena->use_ticks = std::make_unique<std::atomic<u64>[]>(
+            (arena->size_bytes >> Buffer::UsePageBits) + 1);
+    }
     full_arena_bytes += arena->size_bytes;
     Gow3Stats::arena_memory_bytes += arena->size_bytes;
     for (u64 p = lo; p < hi; ++p) {
@@ -4122,6 +4135,8 @@ const Buffer* BufferCache::GetFullArena(u64 first_block, u64 last_block) {
     }
     if (!old.empty()) {
         MoveIntoArena(arena, old);
+        // The GPU has yet to copy the old arenas' data into it.
+        NoteArenaUse(arena, arena->cpu_addr, arena->size_bytes);
     }
     return arena;
 }
@@ -4800,6 +4815,86 @@ void BufferCache::ReleaseFullArena(const Buffer* arena) {
     RetireArena(arena, nullptr);
 }
 
+void BufferCache::NoteArenaUse(const Buffer* arena, VAddr address, u64 size) {
+    if (!arena || !arena->use_ticks || size == 0) {
+        return;
+    }
+    // One tick more than the open command buffer's: the use may be recorded after a submission in
+    // between (a flush while the other resources of the same draw are gathered).
+    const u64 tick = scheduler.CurrentTick() + 1;
+    const u64 offset = arena->Offset(address);
+    const u64 last = std::min<u64>(offset + size, arena->size_bytes) - 1;
+    for (u64 page = offset >> Buffer::UsePageBits; page <= last >> Buffer::UsePageBits; ++page) {
+        auto& used = arena->use_ticks[page];
+        if (used.load(std::memory_order_relaxed) < tick) {
+            used.store(tick, std::memory_order_relaxed);
+        }
+    }
+}
+
+bool BufferCache::IsArenaIdle(const Buffer* arena, u64 offset, u64 size) {
+    u64 tick = 0;
+    for (u64 page = offset >> Buffer::UsePageBits;
+         page <= (offset + size - 1) >> Buffer::UsePageBits; ++page) {
+        tick = std::max(tick, arena->use_ticks[page].load(std::memory_order_relaxed));
+    }
+    if (tick >= scheduler.CurrentTick()) {
+        return false; // used by commands not submitted yet
+    }
+    auto* semaphore = scheduler.GetWorkSemaphore();
+    if (semaphore->IsFree(tick)) {
+        return true;
+    }
+    semaphore->Refresh();
+    return semaphore->IsFree(tick);
+}
+
+// gow3 30 Dec 2026: where the CPU and the GPU share their memory (Macs, integrated graphics) an
+// upload needs no staging copy on the GPU when the GPU has finished with the memory it goes to:
+// the guest's bytes are written into the arena, before the submission as staging is. Uncharted 3
+// writes its skinning inputs between the ~1,400 dispatches that read them, and each such copy
+// ended a compute encoder: 85 of the 130 a frame on the ride through chapter 20.
+template <typename Copies>
+size_t BufferCache::WriteIdleCopies(const Buffer* arena, Copies& copies, size_t total_size_bytes) {
+    if (copies.empty() || !arena->use_ticks || total_size_bytes >= 1_MB ||
+        Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads)) {
+        return total_size_bytes;
+    }
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_DIRECT_UPLOADS");
+        const bool on = !(env && env[0] == '0');
+        std::printf("Uploads: memory the GPU has finished with is written directly%s\n",
+                    on ? " (GOW3_DIRECT_UPLOADS=0: always through a copy on the GPU)" : ": off");
+        std::fflush(stdout);
+        return on;
+    }();
+    if (!enabled) {
+        return total_size_bytes;
+    }
+    size_t left = 0;
+    size_t kept = 0;
+    for (const auto& copy : copies) {
+        const u64 offset = copy.dstOffset - arena->cpu_addr;
+        if (!IsArenaIdle(arena, offset, copy.size)) {
+            copies[kept++] = vk::BufferCopy{left, copy.dstOffset, copy.size};
+            left += copy.size;
+            continue;
+        }
+        texture_cache.ResolveReadbacks(copy.dstOffset, copy.size, true, ReadbackSource::BufferUpload);
+        SmallGuestCopy({
+            .run = &RunGuestCopy,
+            .context = this,
+            .source = copy.dstOffset,
+            .destination = reinterpret_cast<u64>(arena->mapped_data.data() + offset),
+            .size = copy.size,
+            .extra = reinterpret_cast<u64>(arena),
+        });
+    }
+    copies.resize(kept);
+    Gow3Stats::buffer_upload_bytes.fetch_add(total_size_bytes - left, std::memory_order_relaxed);
+    return left;
+}
+
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
                                     bool is_written, bool is_texel_buffer) {
     boost::container::small_vector<vk::BufferCopy, 4> copies;
@@ -4813,7 +4908,10 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
                 total_size_bytes += piece_size;
             });
         },
-        [&] { src_buffer = UploadCopies(arena, copies, total_size_bytes); });
+        [&] {
+            total_size_bytes = WriteIdleCopies(arena, copies, total_size_bytes);
+            src_buffer = UploadCopies(arena, copies, total_size_bytes);
+        });
 
     if (src_buffer) {
         const ProfileCopy mark{scheduler, 0xB0F7'0001ull, "buffer upload (CPU-written guest memory)"};
