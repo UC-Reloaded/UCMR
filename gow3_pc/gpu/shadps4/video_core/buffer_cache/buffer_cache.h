@@ -186,7 +186,7 @@ public:
     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
     void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false);
 
-    /// gow3: 1 MiB windows where the CPU wrote into GPU-written memory (each write needed a
+    /// gow3: windows (HotWindowSize) where the CPU wrote into GPU-written memory (each write needed a
     /// download with a full GPU wait). GPU writes there join the per-submission download
     /// (Rasterizer::SyncSmallGpuWrites) so later CPU writes find the pages clean. GPU-side use.
     /// gow3 16 Oct: windows cool down 3 s after the last such CPU write (GOW3_HOT_WINDOW_TTL=<s>;
@@ -206,7 +206,8 @@ public:
         if (!Gow3Ab::hot_window_lazy_clock.load(std::memory_order_relaxed)) {
             now = std::chrono::steady_clock::now();
         }
-        for (u64 window = address >> 20; window <= (address + size - 1) >> 20; ++window) {
+        for (u64 window = address >> hot_window_bits;
+             window <= (address + size - 1) >> hot_window_bits; ++window) {
             const auto it = cpu_write_hot.find(window);
             if (it == cpu_write_hot.end()) {
                 continue;
@@ -219,6 +220,15 @@ public:
             }
         }
         return false;
+    }
+    /// gow3 2 Jan 2027: the size of such a window. With memory the CPU and the GPU share it is 64 KiB:
+    /// the games write skinning inputs beside the skinning output, and with 1 MiB windows all of that
+    /// output was read back every frame (about 760 MB/s on the ride through chapter 20 of
+    /// Uncharted 3; the CPU reads none of it). A CPU write beside GPU data that is not read back
+    /// ahead costs little there: finished data comes straight from the arena. Elsewhere it can wait
+    /// for a copy on the GPU, and the windows stay at 1 MiB. GOW3_HOT_WINDOW_KB=<4 to 1024>.
+    [[nodiscard]] u64 HotWindowSize() const {
+        return 1ull << hot_window_bits;
     }
     static std::chrono::seconds HotWindowTtl() {
         static const std::chrono::seconds ttl{[] {
@@ -724,6 +734,7 @@ private:
     };
     IntervalList<Backing> resident_ranges;
     std::unordered_map<u64, std::chrono::steady_clock::time_point> cpu_write_hot; ///< see IsCpuWriteHot
+    u32 hot_window_bits = 20; ///< HotWindowSize, and the shift of cpu_write_hot's keys
     /// gow3: page_writes and cpu_write_hot are swept every two seconds (SweepTracking).
     std::chrono::steady_clock::time_point last_tracking_sweep{};
     void SweepTracking();

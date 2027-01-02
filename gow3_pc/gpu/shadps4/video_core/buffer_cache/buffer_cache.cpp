@@ -647,6 +647,18 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
         if (arena_host_mapped) {
             scheduler.EnableHostReadBarrier();
         }
+        const bool shared_memory =
+            arena_host_mapped && !sparse_arenas &&
+            bool(props.memoryTypes[arena_memory_type_index].propertyFlags &
+                 vk::MemoryPropertyFlagBits::eHostCached);
+        const char* env = std::getenv("GOW3_HOT_WINDOW_KB");
+        const u64 wanted_kb = env ? std::strtoull(env, nullptr, 10) : 0;
+        const u64 kb = wanted_kb ? std::clamp<u64>(wanted_kb, 4, 1024) : shared_memory ? 64 : 1024;
+        hot_window_bits = static_cast<u32>(std::bit_width(kb * 1024) - 1);
+        std::printf("Readbacks: GPU writes near CPU writes are read back in windows of %llu KiB "
+                    "(GOW3_HOT_WINDOW_KB)\n",
+                    static_cast<unsigned long long>(HotWindowSize() >> 10));
+        std::fflush(stdout);
     }
     if (const char* env = std::getenv("GOW3_RESIDENCY_CHUNKS");
         sparse_arenas && !(env && env[0] == '0')) {
@@ -1282,7 +1294,7 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             }
         }
         if (is_write) {
-            cpu_write_hot[device_addr >> 20] = std::chrono::steady_clock::now(); // GPU-side (command or inline)
+            cpu_write_hot[device_addr >> hot_window_bits] = std::chrono::steady_clock::now(); // GPU-side (command or inline)
             // gow3 statistics: does the CPU write hit GPU-written bytes, or only their page?
             // (Printed only with the download stats above; not looked up without them.)
             const VAddr page = Common::AlignDown(device_addr, 4096);

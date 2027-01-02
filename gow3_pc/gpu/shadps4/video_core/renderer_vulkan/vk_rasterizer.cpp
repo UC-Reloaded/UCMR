@@ -7093,13 +7093,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                             VideoCore::NoteReadbackKind(vsharp.base_address, size,
                                                         VideoCore::ReadbackSmallWrite);
                         } else if (buffer_cache.IsCpuWriteHot(vsharp.base_address, size)) {
-                            // Only the hot 1 MiB windows of a large write.
+                            // Only the hot windows of a large write.
                             const VAddr end = vsharp.base_address + size;
-                            for (VAddr window = Common::AlignDown(vsharp.base_address, 1_MB);
-                                 window < end; window += 1_MB) {
-                                if (buffer_cache.IsCpuWriteHot(window, 1_MB)) {
+                            const u64 hot_size = buffer_cache.HotWindowSize();
+                            for (VAddr window = Common::AlignDown(vsharp.base_address, hot_size);
+                                 window < end; window += hot_size) {
+                                if (buffer_cache.IsCpuWriteHot(window, hot_size)) {
                                     const VAddr lo = std::max(window, VAddr(vsharp.base_address));
-                                    const VAddr hi = std::min<VAddr>(window + 1_MB, end); // gow3: 1_MB is u64
+                                    const VAddr hi = std::min<VAddr>(window + hot_size, end);
                                     small_gpu_writes.emplace_back(lo, hi - lo);
                                     VideoCore::NoteReadbackKind(lo, hi - lo,
                                                                 VideoCore::ReadbackHotWindow);
