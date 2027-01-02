@@ -423,7 +423,18 @@ private:
         return &pending_binds.emplace_back(arena);
     }
 
-    const Buffer* GetArena(u64 first_block, u64 last_block);
+    /// `note_use`: the commands recorded next use these blocks (NoteArenaUse). Only a caller that
+    /// notes the exact range itself, after its uploads, passes false.
+    const Buffer* GetArena(u64 first_block, u64 last_block, bool note_use = true);
+
+    /// gow3 30 Dec 2026: commands recorded now may read or write [address, address + size) of
+    /// `arena` until the GPU has finished them.
+    void NoteArenaUse(const Buffer* arena, VAddr address, u64 size);
+    /// Writes the copies whose destination no recorded or running GPU command uses straight into
+    /// the arena's memory and takes them out of `copies`; returns the bytes left to upload.
+    template <typename Copies>
+    size_t WriteIdleCopies(const Buffer* arena, Copies& copies, size_t total_size_bytes);
+    [[nodiscard]] bool IsArenaIdle(const Buffer* arena, u64 offset, u64 size);
 
     /// gow3 3 Dec 2026: GetArena on drivers without sparse binding, and its helpers.
     const Buffer* GetFullArena(u64 first_block, u64 last_block);
